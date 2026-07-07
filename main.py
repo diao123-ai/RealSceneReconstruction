@@ -12,8 +12,27 @@ if str(SRC) not in sys.path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="RealSceneReconstruction legacy/global/VGGT/Gaussian entrypoint.")
-    parser.add_argument("--mode", choices=["legacy", "global", "vggt", "auto", "gaussian"], default="global")
-    parser.add_argument("--stage", choices=["all", "keyframes", "sparse", "preview", "compare", "env", "prepare", "train", "render", "export", "compare-gaussian", "cleanup-cache"], default="all")
+    parser.add_argument("--mode", choices=["legacy", "global", "vggt", "auto", "gaussian", "benchmark"], default="global")
+    parser.add_argument(
+        "--stage",
+        choices=[
+            "all",
+            "keyframes",
+            "sparse",
+            "preview",
+            "compare",
+            "env",
+            "prepare",
+            "train",
+            "render",
+            "export",
+            "compare-gaussian",
+            "cleanup-cache",
+            "inventory-real-scenes",
+            "evaluate",
+        ],
+        default="all",
+    )
     parser.add_argument("--input", help="Video file or image directory.")
     parser.add_argument("--scene", required=False, default="scene01")
     parser.add_argument("--config", default="configs/quality.yaml")
@@ -33,6 +52,15 @@ def main() -> int:
         from reconstruction.cache_cleanup import scan_cache
 
         print(scan_cache(config, args.category, args.apply))
+        return 0
+    if args.mode == "benchmark" or args.stage == "inventory-real-scenes":
+        from reconstruction.benchmark import run_benchmark_stage
+
+        input_path = Path(args.input) if args.input else None
+        benchmark_stage = args.stage
+        if benchmark_stage == "compare":
+            benchmark_stage = "evaluate"
+        print(run_benchmark_stage(args.scene, benchmark_stage, config, input_path))
         return 0
     if args.stage == "compare-gaussian":
         from reconstruction.gaussian_pipeline import write_gaussian_comparison

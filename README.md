@@ -120,6 +120,38 @@ outputs\reports\<scene>_comparison.csv
 
 Unavailable metrics are written as `unavailable`; they are not guessed.
 
+## Real-Scene A/B/C Benchmark
+
+Use `benchmark` mode to compare the same fixed real-scene keyframes across:
+
+- `legacy`: existing COLMAP incremental sparse reconstruction.
+- `global`: true global SfM only when `global_mapper` or `glomap` is actually available.
+- `vggt`: VGGT initialization plus COLMAP refinement only when the local VGGT repo and checkpoint are configured.
+
+The benchmark inventory intentionally excludes Ignatius, smoke-test, pytest, and test folders. It writes reports without deleting or overwriting existing data:
+
+```powershell
+python main.py --stage inventory-real-scenes --scene real_scene --config configs\real_scene_benchmark.yaml
+python main.py --mode benchmark --stage sparse --scene real_scene --config configs\real_scene_benchmark.yaml
+python main.py --mode benchmark --stage evaluate --scene real_scene --config configs\real_scene_benchmark.yaml
+```
+
+By default `configs\real_scene_benchmark.yaml` prepares a fixed keyframe set and evaluates available real outputs. It does not launch long external reconstruction jobs unless `benchmark.execute_reconstruction: true` is set. Missing global or VGGT backends are recorded as failed routes instead of being treated as successful fallback results.
+
+Benchmark outputs:
+
+```text
+outputs\reports\real_scene_inventory.json
+outputs\reports\real_scene_inventory.md
+outputs\reports\<scene>_keyframe_manifest.json
+outputs\reports\<scene>_keyframe_metrics.csv
+outputs\reports\<scene>_benchmark.json
+outputs\reports\<scene>_benchmark.csv
+outputs\reports\<scene>_benchmark.md
+reconstruction\benchmark\<scene>
+reconstruction\selected\<scene>\selection_manifest.json
+```
+
 ## Learned Features Placeholder
 
 `colmap.feature_backend: sift` is the supported executable backend for this stage. A future `aliked_lightglue` backend can be integrated through hloc by exporting features and matches into COLMAP's database, but this repository does not install or invoke large learned-feature models in the current phase.
