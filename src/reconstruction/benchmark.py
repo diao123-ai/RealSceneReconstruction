@@ -25,7 +25,7 @@ from .vggt_pipeline import VGGTReconstructor
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv"}
 COLMAP_TEXT_FILES = ("cameras.txt", "images.txt", "points3D.txt")
-BENCHMARK_PIPELINES = ("legacy", "global", "vggt")
+BENCHMARK_PIPELINES = ("legacy", "incremental_4_1", "global_4_1_sift", "global", "vggt")
 
 
 @dataclass
@@ -197,6 +197,33 @@ def inspect_benchmark_dataset(scene: str, config: UpgradeConfig, image_dir: Path
 
 def build_benchmark_manifests(scene: str, config: UpgradeConfig, image_dir: Path | None = None) -> dict[str, Any]:
     source_dir = _resolve_benchmark_image_dir(config, image_dir)
+    existing_manifest = get_nested(config.raw, "benchmark.manifest_path")
+    if existing_manifest and bool(get_nested(config.raw, "benchmark.reuse_existing_manifest", False)):
+        manifest_path = config.path("benchmark.manifest_path")
+        if manifest_path.exists():
+            expected_sha = str(get_nested(config.raw, "benchmark.manifest_sha256", ""))
+            actual_sha = _sha256(manifest_path)
+            if expected_sha and actual_sha.lower() != expected_sha.lower():
+                raise RuntimeError(f"Configured benchmark manifest SHA256 mismatch: {manifest_path}")
+            _verify_manifest_files(manifest_path)
+            rows = json.loads(manifest_path.read_text(encoding="utf-8"))
+            image_dirs = sorted({str(Path(row["absolute_path"]).parent) for row in rows})
+            if len(image_dirs) != 1:
+                raise RuntimeError("Configured benchmark manifest must point to one shared image directory.")
+            return {
+                "scene": scene,
+                "run_id": time.strftime("%Y%m%d_%H%M%S"),
+                "source_dir": str(source_dir),
+                "keyframe_dir": image_dirs[0],
+                "full_image_count": len(rows),
+                "image_count": len(rows),
+                "full_manifest": str(config.reports_dir / f"{scene}_full_manifest.json"),
+                "manifest": str(manifest_path),
+                "benchmark_manifest": str(manifest_path),
+                "benchmark_manifest_csv": str(config.reports_dir / f"{scene}_benchmark_manifest.csv"),
+                "manifest_hash": actual_sha,
+                "selection_strategy": "reused_existing_manifest",
+            }
     inventory = inspect_benchmark_dataset(scene, config, source_dir)
     valid_rows = [row for row in inventory["rows"] if row["valid"]]
     if not valid_rows:
@@ -348,11 +375,7 @@ def run_benchmark_evaluate(scene: str, config: UpgradeConfig, input_path: Path |
         raise RuntimeError("No real-scene image directory is available for benchmark evaluation.")
     eval_root = _benchmark_root(config, scene) / "evaluation"
     ensure_dir(eval_root)
-    metrics = {
-        "legacy": _evaluate_available_pipeline(scene, "legacy", config, image_dir, eval_root),
-        "global": _evaluate_available_pipeline(scene, "global", config, image_dir, eval_root),
-        "vggt": _evaluate_available_pipeline(scene, "vggt", config, image_dir, eval_root),
-    }
+    metrics = {pipeline: _evaluate_available_pipeline(scene, pipeline, config, image_dir, eval_root) for pipeline in BENCHMARK_PIPELINES}
     result = score_pipelines(scene, config, metrics)
     selected = write_selected_model(scene, result, config)
     return {"stage": "evaluate", "scene": scene, "metrics": metrics, "benchmark": result, "selected": selected}
@@ -362,16 +385,22 @@ def _execute_benchmark_routes(scene: str, config: UpgradeConfig, fixed_input: Pa
     from .vggt_pipeline import run_vggt_pipeline
 
     route_status: dict[str, Any] = {}
-    for pipeline, mode in [("legacy", "legacy"), ("global", "global")]:
+    colmap_routes = [
+        ("legacy", "legacy", "paths.colmap_path"),
+        ("incremental_4_1", "legacy", "paths.colmap_modern_path"),
+        ("global_4_1_sift", "global", "paths.colmap_modern_path"),
+        ("global", "global", "paths.colmap_path"),
+    ]
+    for pipeline, mode, colmap_config_key in colmap_routes:
         if pipeline not in pipelines:
             route_status[pipeline] = {"status": "not_requested"}
             continue
-        if pipeline == "global" and backends["global"].get("status") != "available":
+        if mode == "global" and pipeline == "global" and backends["global"].get("status") != "available":
             route_status[pipeline] = backends["global"]
             continue
         start = time.perf_counter()
         try:
-            status = _run_colmap_benchmark_route(scene, mode, fixed_input, run_root / pipeline / run_id, config, Path(str(keyframes["benchmark_manifest"])))
+            status = _run_colmap_benchmark_route(scene, pipeline, mode, fixed_input, run_root / pipeline / run_id, config, Path(str(keyframes["benchmark_manifest"])), colmap_config_key)
             status["benchmark_run_id"] = run_id
             status["total_time"] = round(time.perf_counter() - start, 3)
             route_status[pipeline] = status
@@ -395,16 +424,16 @@ def _execute_benchmark_routes(scene: str, config: UpgradeConfig, fixed_input: Pa
     return status
 
 
-def _run_colmap_benchmark_route(scene: str, mode: str, image_dir: Path, route_dir: Path, config: UpgradeConfig, manifest_path: Path) -> dict[str, Any]:
+def _run_colmap_benchmark_route(scene: str, pipeline: str, mode: str, image_dir: Path, route_dir: Path, config: UpgradeConfig, manifest_path: Path, colmap_config_key: str = "paths.colmap_path") -> dict[str, Any]:
     from .colmap_global import _build_matcher_command, find_best_sparse_model
 
-    colmap = resolve_tool(config, "paths.colmap_path", "COLMAP_PATH", "colmap")
+    colmap = resolve_tool(config, colmap_config_key, "COLMAP_PATH", "colmap")
     if not colmap:
         return {"status": "not_configured", "failure_stage": "tool_resolution", "reason": "COLMAP executable not found."}
     commands = get_colmap_commands(colmap)
     if mode == "global" and "global_mapper" not in commands:
         status = {"status": "backend_unavailable", "failure_stage": "mapper_selection", "reason": "global_mapper is not available; incremental mapper is not used as a Global substitute."}
-        write_json(route_dir / "metrics.json", _failed_metrics(scene, mode, "global_backend_unavailable"))
+        write_json(route_dir / "metrics.json", _failed_metrics(scene, pipeline, "global_backend_unavailable"))
         return status
     ensure_dir(route_dir)
     logs_dir = ensure_dir(route_dir / "logs")
@@ -433,9 +462,16 @@ def _run_colmap_benchmark_route(scene: str, mode: str, image_dir: Path, route_di
         str(get_nested(config.raw, "colmap.max_num_features", 8192)),
     ]
     matcher_cmd = _build_matcher_command(colmap, db_path, config, commands, gpu)
+    matcher_help = _command_help(colmap, "sequential_matcher")
+    if "SIFT_BRUTEFORCE" in matcher_help:
+        matcher_cmd = ["SIFT_BRUTEFORCE" if part == "SIFT" else part for part in matcher_cmd]
+    calibrator_cmd = [colmap, "view_graph_calibrator", "--database_path", str(db_path)] if mode == "global" and "view_graph_calibrator" in commands and bool(get_nested(config.raw, "global.use_view_graph_calibrator", True)) else None
     mapper_name = "mapper" if mode == "legacy" else "global_mapper"
     mapper_cmd = [colmap, mapper_name, "--database_path", str(db_path), "--image_path", str(image_dir), "--output_path", str(sparse_dir)]
-    command_plan = {"feature_extraction": feature_cmd, "matching": matcher_cmd, "mapping": mapper_cmd}
+    command_plan = {"feature_extraction": feature_cmd, "matching": matcher_cmd}
+    if calibrator_cmd:
+        command_plan["view_graph_calibration"] = calibrator_cmd
+    command_plan["mapping"] = mapper_cmd
     write_json(commands_dir / "commands.json", command_plan)
     timings: dict[str, float] = {}
     for step, cmd in command_plan.items():
@@ -461,7 +497,7 @@ def _run_colmap_benchmark_route(scene: str, mode: str, image_dir: Path, route_di
     run_logged_command(converter_cmd, logs_dir / "model_converter.log", check=True)
     if "model_analyzer" in commands:
         run_logged_command([colmap, "model_analyzer", "--path", str(model_for_export)], logs_dir / "model_analyzer.log", check=False)
-    metrics = evaluate_colmap_text_model(scene, mode, model_txt, image_dir, route_dir, timings)
+    metrics = evaluate_colmap_text_model(scene, pipeline, model_txt, image_dir, route_dir, timings)
     _verify_manifest_files(manifest_path)
     return {
         "status": "ok",
@@ -557,6 +593,8 @@ def _candidate_model_dir(root: Path, scene: str, pipeline: str) -> Path | None:
         candidates = _benchmark_pipeline_model_candidates(root, scene, "global")
     elif pipeline == "vggt":
         candidates = _benchmark_pipeline_model_candidates(root, scene, "vggt")
+    else:
+        candidates = _benchmark_pipeline_model_candidates(root, scene, pipeline)
     for candidate in candidates:
         if candidate.exists():
             return candidate
@@ -640,20 +678,24 @@ def score_pipelines(scene: str, config: UpgradeConfig, metrics_by_pipeline: dict
     )
     valid = {k: v for k, v in metrics_by_pipeline.items() if v.get("command_success")}
     scores = {}
+    legacy = metrics_by_pipeline.get("legacy", {})
     for pipeline, metrics in metrics_by_pipeline.items():
         if pipeline not in valid:
             scores[pipeline] = {"valid": False, "score": 0.0, "confidence": "low", "reason": metrics.get("failure_stage", "command_failed")}
             continue
+        eligible, gate_reason = _selection_gate(pipeline, metrics, legacy)
         scores[pipeline] = {
             "valid": True,
+            "eligible_for_selection": eligible,
             "score": round(_weighted_score(metrics, valid, weights), 6),
             "confidence": _confidence(metrics),
-            "reason": "Scored from available registration, reprojection, track, point, stability, and timing metrics.",
+            "reason": gate_reason,
         }
-    provisional_pipeline = max(valid, key=lambda k: scores[k]["score"]) if valid else ""
-    selection_status = "final" if len(valid) >= 2 else "provisional_single_valid_pipeline" if len(valid) == 1 else "no_valid_pipeline"
+    eligible = {k: v for k, v in valid.items() if scores[k].get("eligible_for_selection", False)}
+    ranking_pool = eligible or valid
+    provisional_pipeline = max(ranking_pool, key=lambda k: scores[k]["score"]) if ranking_pool else ""
+    selection_status = "final" if len(valid) >= 2 and provisional_pipeline in eligible else "provisional_single_valid_pipeline" if len(valid) == 1 else "no_valid_pipeline"
     selected_pipeline = provisional_pipeline if selection_status == "final" else ""
-    legacy = metrics_by_pipeline.get("legacy", {})
     selected_metrics = metrics_by_pipeline.get(selected_pipeline or provisional_pipeline, {})
     provisional_model_path = selected_metrics.get("model_dir", "") if provisional_pipeline else ""
     result = {
@@ -680,6 +722,25 @@ def score_pipelines(scene: str, config: UpgradeConfig, metrics_by_pipeline: dict
     }
     _write_benchmark_reports(config, scene, result)
     return result
+
+
+def _selection_gate(pipeline: str, metrics: dict[str, Any], legacy: dict[str, Any]) -> tuple[bool, str]:
+    reasons = []
+    registration_rate = metrics.get("registration_rate")
+    if isinstance(registration_rate, (int, float)) and registration_rate < 0.98:
+        reasons.append("registration_rate_below_0.98")
+    abnormal = metrics.get("abnormal_camera_count")
+    legacy_abnormal = legacy.get("abnormal_camera_count")
+    if pipeline != "legacy" and isinstance(abnormal, (int, float)) and isinstance(legacy_abnormal, (int, float)) and abnormal > legacy_abnormal:
+        reasons.append("abnormal_camera_count_increased_vs_legacy")
+    reprojection = metrics.get("mean_reprojection_error")
+    legacy_reprojection = legacy.get("mean_reprojection_error")
+    if pipeline != "legacy" and isinstance(reprojection, (int, float)) and isinstance(legacy_reprojection, (int, float)) and legacy_reprojection > 0:
+        if (reprojection - legacy_reprojection) / legacy_reprojection > 0.25:
+            reasons.append("reprojection_error_worse_than_legacy_by_more_than_25_percent")
+    if reasons:
+        return False, "Ineligible for final selection: " + ", ".join(reasons) + "."
+    return True, "Eligible and scored from registration, reprojection, track, point, stability, and timing metrics."
 
 
 def write_selected_model(scene: str, benchmark: dict[str, Any], config: UpgradeConfig) -> dict[str, Any]:
@@ -825,6 +886,16 @@ def _verify_manifest_files(manifest_path: Path) -> None:
             raise RuntimeError(f"Manifest image is missing: {path}")
         if _sha256(path) != row["sha256"]:
             raise RuntimeError(f"Manifest SHA256 mismatch: {path}")
+
+
+def _command_help(executable: str, command: str) -> str:
+    import subprocess
+
+    try:
+        proc = subprocess.run([executable, command, "-h"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (proc.stdout or "") + "\n" + (proc.stderr or "")
 
 
 def _write_inventory_reports(config: UpgradeConfig, rows: list[SceneInventory]) -> dict[str, str]:
@@ -1140,7 +1211,7 @@ def _write_benchmark_reports(config: UpgradeConfig, scene: str, result: dict[str
         ("BA time", "bundle_adjustment_time"),
         ("Total time", "total_time"),
     ]
-    names = ["legacy", "global", "vggt"]
+    names = list(result["pipelines"].keys())
     with csv_path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(["Metric"] + names)
@@ -1194,14 +1265,14 @@ def _write_benchmark_reports(config: UpgradeConfig, scene: str, result: dict[str
         ("Outlier point ratio", "diagnostics.outlier_point_ratio"),
         ("Abnormal cameras", "abnormal_camera_count"),
     ]
-    names = ["legacy", "global", "vggt"]
+    names = list(result["pipelines"].keys())
     with csv_path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(["Metric"] + names)
         for label, key in fields:
             writer.writerow([label] + [_nested_metric(result["pipelines"].get(name, {}), key) for name in names])
         writer.writerow(["Score"] + [result["scores"].get(name, {}).get("score", "unavailable") for name in names])
-    lines = ["| Metric | Legacy | Global | VGGT Refined |", "| --- | --- | --- | --- |"]
+    lines = ["| Metric | " + " | ".join(names) + " |", "| --- | " + " | ".join(["---"] * len(names)) + " |"]
     for label, key in fields:
         lines.append("| " + " | ".join([label] + [str(_nested_metric(result["pipelines"].get(name, {}), key)) for name in names]) + " |")
     lines.append("| Overall score | " + " | ".join(str(result["scores"].get(name, {}).get("score", "unavailable")) for name in names) + " |")

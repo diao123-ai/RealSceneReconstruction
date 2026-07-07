@@ -16,6 +16,8 @@ paths:
   benchmark_dir: reconstruction/benchmark/ignatius
   selected_dir: reconstruction/selected/ignatius
   colmap_path: D:/colmap/colmap-x64-windows-cuda/COLMAP.bat
+  colmap_legacy_path: D:/colmap/colmap-x64-windows-cuda/COLMAP.bat
+  colmap_modern_path: external_tools/colmap_4_1/bin/colmap.exe
 
 benchmark:
   scene_name: ignatius
@@ -25,6 +27,9 @@ benchmark:
   fallback_subset_size: 180
   subset_strategy: uniform
   require_shared_manifest: true
+  manifest_path: outputs/reports/ignatius_benchmark_manifest.json
+  manifest_sha256: cf48042f59ab2b4a30a6bce694ca22295da7ae77565f0851d78f448313eed2e5
+  reuse_existing_manifest: true
   execute_reconstruction: true
   preserve_existing_outputs: true
   weights:
@@ -39,10 +44,20 @@ mapping:
   prefer_global_mapper: true
   allow_incremental_fallback: false
 
+global:
+  enabled: true
+  use_view_graph_calibrator: true
+  feature_backend: sift
+  matcher: sequential
+  shared_camera: true
+  use_same_manifest: true
+  max_retries: 2
+
 vggt:
   enabled: true
-  repo_path: third_party/vggt
-  checkpoint_path: ""
+  python_path: D:/RealSceneReconstruction.venv_vggt_win310/Scripts/python.exe
+  repo_path: external_tools/vggt
+  checkpoint_path: external_tools/vggt_models/model.pt
   allow_model_download: false
   allow_cpu_fallback: false
   max_images_per_batch: 180

@@ -149,11 +149,27 @@ Single-route commands also use the shared Ignatius manifest when paired with `co
 
 ```powershell
 .\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode legacy --stage sparse --scene ignatius --input "D:\RealSceneReconstruction\data\ignatius\frames" --config configs\ignatius_benchmark.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode incremental_4_1 --stage sparse --scene ignatius --input "D:\RealSceneReconstruction\data\ignatius\frames" --config configs\ignatius_benchmark.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode global_4_1_sift --stage sparse --scene ignatius --input "D:\RealSceneReconstruction\data\ignatius\frames" --config configs\ignatius_benchmark.yaml
 .\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode global --stage sparse --scene ignatius --input "D:\RealSceneReconstruction\data\ignatius\frames" --config configs\ignatius_benchmark.yaml
 .\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode vggt --stage sparse --scene ignatius --input "D:\RealSceneReconstruction\data\ignatius\frames" --config configs\ignatius_benchmark.yaml
 ```
 
-If only one route completes, the report writes `selection_status: provisional_single_valid_pipeline` and does not declare a formal `selected_pipeline`. A final selection is written only after at least two routes complete on the same manifest.
+If only one route completes, the report writes `selection_status: provisional_single_valid_pipeline` and does not declare a formal `selected_pipeline`. A final selection is written only after at least two routes complete on the same manifest. Final selection also applies hard gates: registration rate below `0.98`, increased abnormal camera count versus legacy, or reprojection error more than `25%` worse than legacy cannot win by speed alone.
+
+Current Ignatius 262-image benchmark summary:
+
+| Pipeline | Status | Registered | Rate | Points3D | Track length | Reproj. err | Total time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| legacy | ok | 262/262 | 1.0 | 144430 | 5.376341 | 0.642023 | 451.759s |
+| incremental_4_1 | ok | 262/262 | 1.0 | 143828 | 5.380503 | 0.640796 | 352.132s |
+| global_4_1_sift | ok | 262/262 | 1.0 | 143480 | 5.293616 | 0.584767 | 264.390s |
+| global | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |
+| vggt | blocked | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |
+
+`global_4_1_sift` is the selected pipeline for the current Ignatius benchmark. It uses COLMAP 4.1.0 `global_mapper` plus `view_graph_calibrator`, saves about `187.369s` versus the legacy baseline, preserves full registration, and lowers mean reprojection error by about `8.918%`. The legacy `global` route remains marked unavailable when the configured legacy COLMAP does not expose `global_mapper`; it is not emulated by incremental mapping.
+
+The official VGGT repo and checkpoint are configured locally, but the Windows VGGT COLMAP export path is currently blocked by `pycolmap` DLL initialization failure. The 8-image and 48-image Ignatius VGGT manifests are written for reproducibility, but VGGT benchmark metrics are not fabricated.
 
 Benchmark outputs:
 
@@ -166,6 +182,12 @@ outputs\reports\ignatius_dataset_inventory.md
 outputs\reports\ignatius_full_manifest.json
 outputs\reports\ignatius_benchmark_manifest.json
 outputs\reports\ignatius_benchmark_manifest.csv
+outputs\reports\colmap_4_1_environment.json
+outputs\reports\colmap_4_1_environment.md
+outputs\reports\ignatius_vggt_environment.json
+outputs\reports\ignatius_vggt_environment.md
+outputs\reports\ignatius_vggt_8_manifest.json
+outputs\reports\ignatius_vggt_48_manifest.json
 outputs\reports\<scene>_keyframe_manifest.json
 outputs\reports\<scene>_keyframe_metrics.csv
 outputs\reports\<scene>_benchmark.json
