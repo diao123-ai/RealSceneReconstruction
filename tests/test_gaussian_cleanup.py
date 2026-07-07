@@ -100,3 +100,61 @@ def test_cleanup_dry_run_and_apply_protects_models(tmp_path: Path):
     applied = scan_cache(config, "all", apply=True)
     assert applied["cleanup_result"]["deleted_count"] >= 1
     assert (model / "points3D.txt").exists()
+
+
+def test_cleanup_protects_ignatius_assets_and_selected_model(tmp_path: Path):
+    scan_root = Path("temp") / "cleanup_protection_case"
+    root = Path.cwd() / scan_root
+    protected_files = [
+        root / "data" / "ignatius" / "frames" / "frame_000.tmp",
+        root / "reconstruction" / "selected" / "ignatius" / "selected_model_txt" / "cameras.txt",
+        root / "external_tools" / "colmap_4_1" / "bin" / "scratch.tmp",
+        root / "external_tools" / "vggt" / "scratch.tmp",
+        root / "external_tools" / "vggt_models" / "model.pt",
+    ]
+    for path in protected_files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("protected", encoding="utf-8")
+    config = load_upgrade_config(
+        "configs/cleanup.yaml",
+        overrides={
+            "paths": {"reports_dir": str(tmp_path / "reports"), "logs_dir": str(tmp_path / "logs")},
+            "cleanup": {"scan_root": str(scan_root), "minimum_file_age_days": 0},
+        },
+    )
+
+    result = scan_cache(config, "all", apply=True)
+
+    for path in protected_files:
+        assert path.exists()
+    assert all("protected_project_path" in item["protected_reason"] or item["protected_reason"] == "protected_model_or_export" for item in result["cleanup_result"]["skipped"] if str(root) in item["path"])
+
+
+def test_cleanup_can_delete_verified_colmap_download_zip(tmp_path: Path):
+    scan_root = Path("temp") / "cleanup_download_case"
+    root = Path.cwd() / scan_root
+    zip_path = root / "external_tools" / "downloads" / "colmap-4.1.0-x64-windows-cuda.zip"
+    exe_path = root / "external_tools" / "colmap_4_1" / "bin" / "colmap.exe"
+    report_path = root / "outputs" / "reports" / "colmap_4_1_environment.json"
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    exe_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    zip_path.write_bytes(b"verified archive")
+    exe_path.write_text("exe", encoding="utf-8")
+    report_path.write_text('{"archive_sha256": "abc", "executable_path": "colmap.exe"}', encoding="utf-8")
+    config = load_upgrade_config(
+        "configs/cleanup.yaml",
+        overrides={
+            "paths": {"reports_dir": str(tmp_path / "reports"), "logs_dir": str(tmp_path / "logs")},
+            "cleanup": {"scan_root": str(scan_root), "minimum_file_age_days": 0},
+        },
+    )
+
+    dry = scan_cache(config, "download", apply=False)
+    assert dry["deletable_items"] == 1
+    assert zip_path.exists()
+    applied = scan_cache(config, "download", apply=True)
+
+    assert applied["cleanup_result"]["deleted_file_count"] == 1
+    assert not zip_path.exists()
+    assert exe_path.exists()

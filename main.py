@@ -41,7 +41,7 @@ def main() -> int:
     parser.add_argument("--gaussian-backend", choices=["3dgs", "2dgs"], default=None)
     parser.add_argument("--camera-source", choices=["auto", "global", "vggt"], default="auto")
     parser.add_argument("--resume-checkpoint", default=None)
-    parser.add_argument("--category", choices=["all", "python", "logs", "temp", "build", "editor", "frontend"], default="all")
+    parser.add_argument("--category", choices=["all", "python", "logs", "temp", "build", "editor", "frontend", "download"], default="all")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 import subprocess
 import shutil
@@ -41,7 +42,18 @@ PROTECTED_DIR_NAMES = {
     ".venv_sim_assets",
     "third_party",
 }
+PROTECTED_RELATIVE_PATHS = {
+    "data",
+    "reconstruction/selected",
+    "reconstruction/benchmark/ignatius",
+    "external_tools/colmap_4_1",
+    "external_tools/vggt",
+    "external_tools/vggt_models",
+    "outputs/reports",
+}
 SOURCE_EXTENSIONS = {".py", ".yaml", ".yml", ".json", ".md", ".toml", ".bat", ".ps1"}
+DOWNLOAD_SUFFIXES = {".zip", ".tar", ".gz", ".tgz", ".7z"}
+PARTIAL_DOWNLOAD_SUFFIXES = {".part", ".download", ".crdownload"}
 
 
 @dataclass
@@ -53,7 +65,12 @@ class CacheItem:
     last_modified: str
     reason: str
     safe_to_delete: bool
+    protected: bool
     protected_reason: str
+    referenced_by_manifest: bool
+    referenced_by_report: bool
+    referenced_by_selection: bool
+    needs_manual_review: bool
     selected_for_deletion: bool
 
 
@@ -61,6 +78,7 @@ def scan_cache(config: UpgradeConfig, category: str = "all", apply: bool = False
     root = config.path("cleanup.scan_root", ".").resolve()
     items: list[CacheItem] = []
     tracked = _git_tracked_files(root)
+    references = _collect_project_references(config)
     min_age = float(get_nested(config.raw, "cleanup.minimum_file_age_days", 3))
     max_size = float(get_nested(config.raw, "cleanup.max_single_item_size_mb", 2048))
     now = time.time()
@@ -73,7 +91,7 @@ def scan_cache(config: UpgradeConfig, category: str = "all", apply: bool = False
         if category != "all" and detected != category:
             continue
         age_limit = float(get_nested(config.raw, "cleanup.log_retention_days", 14)) if detected == "logs" else min_age
-        item = _classify(path, detected, root, now, age_limit, max_size, tracked)
+        item = _classify(path, detected, root, now, age_limit, max_size, tracked, references)
         items.append(item)
     reports = _write_scan_reports(config, items)
     result = (
@@ -97,7 +115,7 @@ def scan_cache(config: UpgradeConfig, category: str = "all", apply: bool = False
 
 def _skip_walk_path(path: Path) -> bool:
     parts = set(path.parts)
-    return any(part in parts for part in [".git", ".venv_nerfstudio_win310", ".venv_cosysairsim", ".venv_sim_assets"])
+    return any(part in parts for part in [".git", ".venv_nerfstudio_win310", ".venv_vggt_win310", ".venv_cosysairsim", ".venv_sim_assets"])
 
 
 def _detect_category(path: Path) -> str | None:
@@ -121,16 +139,33 @@ def _detect_category(path: Path) -> str | None:
         return "temp"
     if path.is_file() and path.suffix.lower() == ".log" and "outputs" in path.parts and "logs" in path.parts:
         return "logs"
+    if "external_tools" in path.parts and path.is_file():
+        if "downloads" in path.parts and path.suffix.lower() in DOWNLOAD_SUFFIXES:
+            return "download"
+        if path.suffix.lower() in PARTIAL_DOWNLOAD_SUFFIXES:
+            return "download"
     return None
 
 
-def _classify(path: Path, category: str, root: Path, now: float, min_age: float, max_size: float, tracked: set[str]) -> CacheItem:
+def _classify(path: Path, category: str, root: Path, now: float, min_age: float, max_size: float, tracked: set[str], references: dict[str, set[str]]) -> CacheItem:
     resolved = path.resolve()
     size = _size(path)
     age_days = (now - path.stat().st_mtime) / 86400 if path.exists() else 0
     protected = ""
+    ref_key = _norm_ref(resolved)
+    referenced_by_manifest = _is_referenced(ref_key, references["manifest"])
+    referenced_by_report = _is_referenced(ref_key, references["report"])
+    referenced_by_selection = _is_referenced(ref_key, references["selection"])
     if not str(resolved).lower().startswith(str(root).lower()):
         protected = "outside_project"
+    elif _is_under_protected_relative_path(resolved, root):
+        protected = "protected_project_path"
+    elif referenced_by_manifest:
+        protected = "referenced_by_manifest"
+    elif referenced_by_selection:
+        protected = "referenced_by_selection"
+    elif referenced_by_report:
+        protected = "referenced_by_report"
     elif _is_git_tracked(path, tracked):
         protected = "git_tracked"
     elif path.is_symlink():
@@ -145,11 +180,14 @@ def _classify(path: Path, category: str, root: Path, now: float, min_age: float,
         protected = "source_or_config"
     elif path.is_dir() and _dir_contains_protected(path):
         protected = "directory_contains_protected_file"
+    elif category == "download" and not _verified_download_is_redundant(path, root):
+        protected = "download_not_verified_redundant"
     elif age_days < min_age:
         protected = "too_new"
     elif size / 1024 / 1024 > max_size:
         protected = "needs_manual_review"
     safe = protected == ""
+    needs_manual_review = protected == "needs_manual_review"
     return CacheItem(
         path=str(path),
         category=category,
@@ -158,9 +196,93 @@ def _classify(path: Path, category: str, root: Path, now: float, min_age: float,
         last_modified=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(path.stat().st_mtime)),
         reason=f"Matched {category} cache whitelist.",
         safe_to_delete=safe,
+        protected=not safe,
         protected_reason=protected,
+        referenced_by_manifest=referenced_by_manifest,
+        referenced_by_report=referenced_by_report,
+        referenced_by_selection=referenced_by_selection,
+        needs_manual_review=needs_manual_review,
         selected_for_deletion=safe,
     )
+
+
+def _is_under_protected_relative_path(path: Path, root: Path) -> bool:
+    try:
+        rel = path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    rel_key = rel.as_posix().lower()
+    for protected in PROTECTED_RELATIVE_PATHS:
+        protected_key = protected.lower()
+        if rel_key == protected_key or rel_key.startswith(protected_key.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def _verified_download_is_redundant(path: Path, root: Path) -> bool:
+    lower_name = path.name.lower()
+    if path.suffix.lower() in PARTIAL_DOWNLOAD_SUFFIXES:
+        return True
+    if lower_name == "colmap-4.1.0-x64-windows-cuda.zip":
+        env = root / "outputs" / "reports" / "colmap_4_1_environment.json"
+        exe = root / "external_tools" / "colmap_4_1" / "bin" / "colmap.exe"
+        if not env.exists() or not exe.exists():
+            return False
+        try:
+            data = json.loads(env.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return False
+        return bool(data.get("archive_sha256")) and str(data.get("executable_path", "")).lower().endswith("colmap.exe")
+    return False
+
+
+def _collect_project_references(config: UpgradeConfig) -> dict[str, set[str]]:
+    root = config.root.resolve()
+    refs = {"manifest": set(), "report": set(), "selection": set()}
+    reports = config.reports_dir
+    manifest_paths = reports.glob("*manifest*.json") if reports.exists() else []
+    for path in manifest_paths:
+        refs["manifest"].update(_extract_path_refs(path, root))
+    selection = root / "reconstruction" / "selected" / "ignatius" / "selection_manifest.json"
+    if selection.exists():
+        refs["selection"].update(_extract_path_refs(selection, root))
+    report_paths = reports.glob("*.json") if reports.exists() else []
+    for path in report_paths:
+        if "manifest" not in path.name.lower():
+            refs["report"].update(_extract_path_refs(path, root))
+    return refs
+
+
+def _extract_path_refs(path: Path, root: Path) -> set[str]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    refs: set[str] = set()
+    pattern = re_compile_path()
+    for match in pattern.findall(text):
+        candidate = Path(match)
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        refs.add(_norm_ref(candidate))
+    return refs
+
+
+def re_compile_path():
+    import re
+
+    return re.compile(r"[A-Za-z]:\\\\[^\"'\\r\\n,}\\]]+|(?:data|outputs|reconstruction|external_tools)[/\\\\][^\"'\\r\\n,}\\]]+")
+
+
+def _norm_ref(path: Path) -> str:
+    return str(path.resolve()).replace("/", "\\").lower()
+
+
+def _is_referenced(path_key: str, refs: set[str]) -> bool:
+    for ref in refs:
+        if path_key == ref or path_key.startswith(ref.rstrip("\\") + "\\") or ref.startswith(path_key.rstrip("\\") + "\\"):
+            return True
+    return False
 
 
 def _git_tracked_files(root: Path) -> set[str]:
@@ -205,6 +327,8 @@ def _apply_cleanup(config: UpgradeConfig, items: list[CacheItem]) -> dict[str, A
     failed = []
     skipped = []
     released = 0
+    deleted_files = 0
+    deleted_dirs = 0
     deleted_roots: list[Path] = []
     for item in items:
         path = Path(item.path)
@@ -221,8 +345,10 @@ def _apply_cleanup(config: UpgradeConfig, items: list[CacheItem]) -> dict[str, A
             was_dir = path.is_dir()
             if was_dir:
                 shutil.rmtree(path)
+                deleted_dirs += 1
             elif path.exists():
                 path.unlink()
+                deleted_files += 1
             deleted.append(asdict(item))
             released += before
             if was_dir:
@@ -231,7 +357,17 @@ def _apply_cleanup(config: UpgradeConfig, items: list[CacheItem]) -> dict[str, A
             row = asdict(item)
             row["error"] = str(exc)
             failed.append(row)
-    return {"dry_run": False, "deleted": deleted, "failed": failed, "skipped": skipped, "actual_released_bytes": released, "deleted_count": len(deleted), "deleted_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    return {
+        "dry_run": False,
+        "deleted": deleted,
+        "failed": failed,
+        "skipped": skipped,
+        "actual_released_bytes": released,
+        "deleted_count": len(deleted),
+        "deleted_file_count": deleted_files,
+        "deleted_directory_count": deleted_dirs,
+        "deleted_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
 
 
 def _has_deleted_parent(path: Path, deleted_roots: list[Path]) -> bool:
@@ -254,16 +390,37 @@ def _write_scan_reports(config: UpgradeConfig, items: list[CacheItem]) -> dict[s
     csv_path = config.reports_dir / "cache_scan.csv"
     md_path = config.reports_dir / "cache_scan.md"
     write_json(json_path, {"summary": _summary(items), "items": rows})
-    ensure_parent(csv_path)
-    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+    _write_items_csv(csv_path, rows)
+    _write_items_md(md_path, items, limit=20)
+    candidates_json = config.reports_dir / "safe_cleanup_candidates.json"
+    candidates_csv = config.reports_dir / "safe_cleanup_candidates.csv"
+    candidates_md = config.reports_dir / "safe_cleanup_candidates.md"
+    write_json(candidates_json, {"summary": _summary(items), "items": rows})
+    _write_items_csv(candidates_csv, rows)
+    _write_items_md(candidates_md, items, limit=30)
+    return {
+        "json": str(json_path),
+        "csv": str(csv_path),
+        "markdown": str(md_path),
+        "candidates_json": str(candidates_json),
+        "candidates_csv": str(candidates_csv),
+        "candidates_markdown": str(candidates_md),
+    }
+
+
+def _write_items_csv(path: Path, rows: list[dict[str, Any]]) -> None:
+    ensure_parent(path)
+    with path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(CacheItem.__dataclass_fields__.keys()))
         writer.writeheader()
         writer.writerows(rows)
-    lines = ["| path | category | size_mb | safe | protected_reason |", "| --- | --- | --- | --- | --- |"]
-    for item in sorted(items, key=lambda i: i.size_bytes, reverse=True)[:20]:
-        lines.append(f"| {item.path} | {item.category} | {item.size_mb} | {item.safe_to_delete} | {item.protected_reason} |")
-    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return {"json": str(json_path), "csv": str(csv_path), "markdown": str(md_path)}
+
+
+def _write_items_md(path: Path, items: list[CacheItem], limit: int) -> None:
+    lines = ["| path | category | size_mb | safe | protected | manual_review | protected_reason |", "| --- | --- | ---: | --- | --- | --- | --- |"]
+    for item in sorted(items, key=lambda i: i.size_bytes, reverse=True)[:limit]:
+        lines.append(f"| {item.path} | {item.category} | {item.size_mb} | {item.safe_to_delete} | {item.protected} | {item.needs_manual_review} | {item.protected_reason} |")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _write_cleanup_result(config: UpgradeConfig, result: dict[str, Any]) -> None:
@@ -275,8 +432,11 @@ def _write_cleanup_result(config: UpgradeConfig, result: dict[str, Any]) -> None
                 "# Cache Cleanup Result",
                 f"dry_run: {result['dry_run']}",
                 f"deleted_count: {result['deleted_count']}",
+                f"deleted_file_count: {result.get('deleted_file_count', 0)}",
+                f"deleted_directory_count: {result.get('deleted_directory_count', 0)}",
                 f"actual_released_bytes: {result['actual_released_bytes']}",
                 f"failed_count: {len(result['failed'])}",
+                f"skipped_count: {len(result.get('skipped', []))}",
             ]
         )
         + "\n",
@@ -287,6 +447,7 @@ def _write_cleanup_result(config: UpgradeConfig, result: dict[str, Any]) -> None
 def _summary(items: list[CacheItem]) -> dict[str, Any]:
     selected = [i for i in items if i.selected_for_deletion]
     protected = [i for i in items if not i.safe_to_delete]
+    manual = [i for i in items if i.needs_manual_review]
     by_category: dict[str, int] = {}
     for item in items:
         by_category[item.category] = by_category.get(item.category, 0) + item.size_bytes
@@ -295,8 +456,11 @@ def _summary(items: list[CacheItem]) -> dict[str, Any]:
         "deletable_items": len(selected),
         "releasable_bytes": sum(i.size_bytes for i in selected),
         "protected_items": len(protected),
+        "manual_review_items": len(manual),
+        "manual_review_bytes": sum(i.size_bytes for i in manual),
         "category_bytes": by_category,
         "largest_20": [asdict(i) for i in sorted(items, key=lambda i: i.size_bytes, reverse=True)[:20]],
+        "largest_manual_review_30": [asdict(i) for i in sorted(manual, key=lambda i: i.size_bytes, reverse=True)[:30]],
     }
 
 
