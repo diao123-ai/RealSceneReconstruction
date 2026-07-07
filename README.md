@@ -169,7 +169,7 @@ Current Ignatius 262-image benchmark summary:
 
 `global_4_1_sift` is the selected pipeline for the current Ignatius benchmark. It uses COLMAP 4.1.0 `global_mapper` plus `view_graph_calibrator`, saves about `187.369s` versus the legacy baseline, preserves full registration, and lowers mean reprojection error by about `8.918%`. The legacy `global` route remains marked unavailable when the configured legacy COLMAP does not expose `global_mapper`; it is not emulated by incremental mapping.
 
-The official VGGT repo and checkpoint are configured locally, but the Windows VGGT COLMAP export path is currently blocked by `pycolmap` DLL initialization failure. The 8-image and 48-image Ignatius VGGT manifests are written for reproducibility, but VGGT benchmark metrics are not fabricated.
+The official VGGT repo and checkpoint are configured locally. The original Windows VGGT environment still fails on `import pycolmap`, but the isolated environment at `D:\RealSceneReconstruction.venv_vggt_pycolmap_clean` fixes the import matrix with `pycolmap==4.1.0`, `pyceres==2.6`, and `torch==2.3.1+cu121` under a clean PATH. The first 8-image Ignatius VGGT run did not finish within the 20 minute timeout, so 48-image VGGT, 48-image VGGT+BA, and 262-image VGGT remain gated off. The fixed 8-image and 48-image manifests are kept for reproducibility, and VGGT benchmark metrics are not fabricated.
 
 Benchmark outputs:
 

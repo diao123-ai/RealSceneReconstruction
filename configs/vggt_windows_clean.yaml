@@ -1,0 +1,20 @@
+extends: ignatius_benchmark.yaml
+
+vggt_windows_clean:
+  clean_python_path: D:/RealSceneReconstruction.venv_vggt_pycolmap_clean/Scripts/python.exe
+  vggt_repo_path: external_tools/vggt
+  checkpoint_path: external_tools/vggt_models/model.pt
+  checkpoint_sha256: D15BF50A8615C8225ED48B51EA5CAC673D82442EC0309036DF555A053253AFE0
+  use_local_checkpoint: true
+  wrapper_script: scripts/run_vggt_colmap_local.py
+  minimal_path_entries:
+    - D:/RealSceneReconstruction.venv_vggt_pycolmap_clean/Scripts
+    - D:/RealSceneReconstruction.venv_vggt_pycolmap_clean
+    - C:/Windows/System32
+    - C:/Windows
+    - C:/Windows/System32/Wbem
+  forbidden_path_substrings:
+    - external_tools/colmap_4_1
+    - external_tools/colmap_4_1/bin
+  colmap_model_analyzer_path: external_tools/colmap_4_1/bin/colmap.exe
+

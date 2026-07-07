@@ -1,0 +1,23 @@
+extends: vggt_windows_clean.yaml
+
+scene:
+  name: ignatius
+  image_directory: D:/RealSceneReconstruction/data/ignatius/frames
+
+benchmark:
+  image_manifest: outputs/reports/ignatius_vggt_48_manifest.json
+  shared_manifest_sha256: cf48042f59ab2b4a30a6bce694ca22295da7ae77565f0851d78f448313eed2e5
+  output_root: reconstruction/benchmark/ignatius
+  compare_scope: forty_eight_images_only
+
+vggt_run:
+  use_ba: true
+  max_query_pts: 2048
+  query_frame_num: 5
+  memory_limit_gb: 7.5
+  run_full_262_gate:
+    require_peak_gpu_memory_below_gb: 7.5
+    require_ba_success: true
+    require_stable_camera_trajectory: true
+    require_no_oom: true
+
