@@ -1,0 +1,61 @@
+extends: quality.yaml
+
+scene:
+  name: ignatius
+  image_directory: D:/RealSceneReconstruction/data/ignatius/frames
+  use_explicit_directory: true
+  auto_discovery: false
+
+paths:
+  raw_images_dir: data/raw_images
+  keyframes_dir: data/keyframes
+  debug_preview_dir: outputs/previews
+  reconstruction_dir: reconstruction
+  reports_dir: outputs/reports
+  logs_dir: outputs/logs
+  benchmark_dir: reconstruction/benchmark/ignatius
+  selected_dir: reconstruction/selected/ignatius
+  colmap_path: D:/colmap/colmap-x64-windows-cuda/COLMAP.bat
+
+benchmark:
+  scene_name: ignatius
+  explicit_image_directory: D:/RealSceneReconstruction/data/ignatius/frames
+  disable_auto_scene_selection: true
+  use_all_images_if_count_below: 300
+  fallback_subset_size: 180
+  subset_strategy: uniform
+  require_shared_manifest: true
+  execute_reconstruction: true
+  preserve_existing_outputs: true
+  weights:
+    registration_rate: 0.30
+    reprojection_error: 0.20
+    track_length: 0.10
+    points3D: 0.10
+    trajectory_stability: 0.10
+    total_time: 0.20
+
+mapping:
+  prefer_global_mapper: true
+  allow_incremental_fallback: false
+
+vggt:
+  enabled: true
+  repo_path: third_party/vggt
+  checkpoint_path: ""
+  allow_model_download: false
+  allow_cpu_fallback: false
+  max_images_per_batch: 180
+  resize_long_edge: 1024
+  run_bundle_adjustment: true
+
+evaluation:
+  write_diagnostics: true
+  write_camera_trajectory: true
+  write_sparse_ply: true
+  treat_missing_route_as_failure: true
+
+resource_control:
+  max_images_per_run: 300
+  cpu_fallback: false
+  destructive_cleanup: false

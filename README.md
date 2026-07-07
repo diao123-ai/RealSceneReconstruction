@@ -128,7 +128,7 @@ Use `benchmark` mode to compare the same fixed real-scene keyframes across:
 - `global`: true global SfM only when `global_mapper` or `glomap` is actually available.
 - `vggt`: VGGT initialization plus COLMAP refinement only when the local VGGT repo and checkpoint are configured.
 
-The benchmark inventory intentionally excludes Ignatius, smoke-test, pytest, and test folders. It writes reports without deleting or overwriting existing data:
+The benchmark inventory excludes smoke-test, pytest, and unit-test folders. Ignatius is not excluded, and explicit image-directory config takes priority over auto discovery. It writes reports without deleting or overwriting existing data:
 
 ```powershell
 python main.py --stage inventory-real-scenes --scene real_scene --config configs\real_scene_benchmark.yaml
@@ -138,11 +138,34 @@ python main.py --mode benchmark --stage evaluate --scene real_scene --config con
 
 By default `configs\real_scene_benchmark.yaml` prepares a fixed keyframe set and evaluates available real outputs. It does not launch long external reconstruction jobs unless `benchmark.execute_reconstruction: true` is set. Missing global or VGGT backends are recorded as failed routes instead of being treated as successful fallback results.
 
+For the Ignatius benchmark, use the explicit config. This config always reads `D:\RealSceneReconstruction\data\ignatius\frames` and does not auto-select `data\frames`:
+
+```powershell
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode benchmark --stage sparse --scene ignatius --input "D:\RealSceneReconstruction\data\ignatius\frames" --config configs\ignatius_benchmark.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode benchmark --stage compare --scene ignatius --config configs\ignatius_benchmark.yaml
+```
+
+Single-route commands also use the shared Ignatius manifest when paired with `configs\ignatius_benchmark.yaml`:
+
+```powershell
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode legacy --stage sparse --scene ignatius --input "D:\RealSceneReconstruction\data\ignatius\frames" --config configs\ignatius_benchmark.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode global --stage sparse --scene ignatius --input "D:\RealSceneReconstruction\data\ignatius\frames" --config configs\ignatius_benchmark.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode vggt --stage sparse --scene ignatius --input "D:\RealSceneReconstruction\data\ignatius\frames" --config configs\ignatius_benchmark.yaml
+```
+
+If only one route completes, the report writes `selection_status: provisional_single_valid_pipeline` and does not declare a formal `selected_pipeline`. A final selection is written only after at least two routes complete on the same manifest.
+
 Benchmark outputs:
 
 ```text
 outputs\reports\real_scene_inventory.json
 outputs\reports\real_scene_inventory.md
+outputs\reports\ignatius_dataset_inventory.json
+outputs\reports\ignatius_dataset_inventory.csv
+outputs\reports\ignatius_dataset_inventory.md
+outputs\reports\ignatius_full_manifest.json
+outputs\reports\ignatius_benchmark_manifest.json
+outputs\reports\ignatius_benchmark_manifest.csv
 outputs\reports\<scene>_keyframe_manifest.json
 outputs\reports\<scene>_keyframe_metrics.csv
 outputs\reports\<scene>_benchmark.json

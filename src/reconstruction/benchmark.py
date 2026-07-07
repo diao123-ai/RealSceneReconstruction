@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import math
+import re
 import shutil
 import time
 from dataclasses import dataclass, asdict
@@ -24,6 +25,7 @@ from .vggt_pipeline import VGGTReconstructor
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv"}
 COLMAP_TEXT_FILES = ("cameras.txt", "images.txt", "points3D.txt")
+BENCHMARK_PIPELINES = ("legacy", "global", "vggt")
 
 
 @dataclass
@@ -45,6 +47,28 @@ class SceneInventory:
 
 def inventory_real_scenes(config: UpgradeConfig) -> dict[str, Any]:
     """Find real project scenes and write inventory reports."""
+
+    explicit = _configured_image_directory(config)
+    if explicit and bool(get_nested(config.raw, "scene.use_explicit_directory", False) or get_nested(config.raw, "benchmark.disable_auto_scene_selection", False)):
+        scene_name = _benchmark_scene_name(config, "explicit_scene")
+        images = _natural_image_frames(explicit)
+        row = SceneInventory(
+            scene_name=scene_name,
+            source_type="explicit_image_directory",
+            video_path="",
+            image_directory=str(explicit),
+            keyframe_directory=str(explicit),
+            image_count=len(images),
+            video_duration="unavailable",
+            image_resolution=_image_resolution(images[0]) if images else "unavailable",
+            existing_colmap_model="",
+            existing_vggt_output=_find_existing_vggt_output(config.root, scene_name),
+            data_complete=len(images) >= int(get_nested(config.raw, "scene_discovery.min_images", 20)),
+            recommended_scene=True,
+            recommendation_reason="Explicit image directory from config; auto scene selection is disabled.",
+        )
+        reports = _write_inventory_reports(config, [row])
+        return {"status": "ok" if row.data_complete else "no_real_scene_found", "benchmark_scene": scene_name, "selected_image_directory": str(explicit), "reports": reports, "scenes": [asdict(row)]}
 
     roots = [config.root / "data", config.root / "workspace", config.root / "reconstruction"]
     rows: list[SceneInventory] = []
@@ -96,47 +120,148 @@ def inventory_real_scenes(config: UpgradeConfig) -> dict[str, Any]:
 
 
 def prepare_benchmark_keyframes(scene: str, config: UpgradeConfig, image_dir: Path | None = None) -> dict[str, Any]:
-    inventory = inventory_real_scenes(config)
-    source_dir = image_dir or Path(inventory.get("selected_image_directory") or "")
-    if not source_dir.exists():
-        raise RuntimeError("No complete real-scene image directory is available for benchmark keyframes.")
-    images = list_image_frames(source_dir)
-    max_images = int(get_nested(config.raw, "benchmark.max_images", 180))
-    selected = _uniform_subset(images, max_images)
-    manifest = []
-    previous = None
+    source_dir = _resolve_benchmark_image_dir(config, image_dir)
+    return build_benchmark_manifests(scene, config, source_dir)
+
+
+def inspect_benchmark_dataset(scene: str, config: UpgradeConfig, image_dir: Path | None = None) -> dict[str, Any]:
+    source_dir = _resolve_benchmark_image_dir(config, image_dir)
+    rows: list[dict[str, Any]] = []
+    previous_image = None
+    for path in sorted(source_dir.iterdir(), key=lambda p: _natural_key(p.name)):
+        suffix = path.suffix.lower()
+        is_image_ext = suffix in IMAGE_EXTENSIONS
+        stat = path.stat()
+        row: dict[str, Any] = {
+            "filename": path.name,
+            "absolute_path": str(path.resolve()),
+            "width": 0,
+            "height": 0,
+            "file_size": stat.st_size,
+            "sha256": _sha256(path) if path.is_file() and stat.st_size > 0 else "",
+            "blur_score": "unavailable",
+            "mean_brightness": "unavailable",
+            "dark_ratio": "unavailable",
+            "bright_ratio": "unavailable",
+            "duplicate_score": "unavailable",
+            "exif_orientation": "unavailable",
+            "valid": False,
+            "reject_reason": "",
+        }
+        reject: list[str] = []
+        if not path.is_file():
+            reject.append("not_file")
+        if not is_image_ext:
+            reject.append("non_image_file")
+        if stat.st_size == 0:
+            reject.append("empty_file")
+        image = cv2.imread(str(path)) if is_image_ext and stat.st_size > 0 else None
+        if is_image_ext and image is None:
+            reject.append("corrupt_or_unreadable_image")
+        if image is not None:
+            h, w = image.shape[:2]
+            exposure = calculate_exposure(image)
+            aspect = w / h if h else 0
+            if aspect > 4.0 or aspect < 0.25:
+                reject.append("extreme_aspect_ratio")
+            row.update(
+                {
+                    "width": int(w),
+                    "height": int(h),
+                    "blur_score": round(calculate_blur_score(image), 3),
+                    "mean_brightness": round(float(exposure["mean_brightness"]), 3),
+                    "dark_ratio": round(float(exposure["dark_ratio"]), 6),
+                    "bright_ratio": round(float(exposure["bright_ratio"]), 6),
+                    "duplicate_score": round(thumbnail_similarity(image, previous_image), 6) if previous_image is not None else 0.0,
+                    "exif_orientation": _exif_orientation(path),
+                }
+            )
+            previous_image = image
+        row["valid"] = len(reject) == 0
+        row["reject_reason"] = ";".join(reject)
+        rows.append(row)
+    reports = _write_dataset_inventory_reports(config, scene, rows)
+    valid_rows = [row for row in rows if row["valid"]]
+    resolutions = sorted({f"{row['width']}x{row['height']}" for row in valid_rows})
+    return {
+        "scene": scene,
+        "image_directory": str(source_dir),
+        "total_files": len(rows),
+        "valid_image_count": len(valid_rows),
+        "invalid_count": len(rows) - len(valid_rows),
+        "resolutions": resolutions,
+        "reports": reports,
+        "rows": rows,
+    }
+
+
+def build_benchmark_manifests(scene: str, config: UpgradeConfig, image_dir: Path | None = None) -> dict[str, Any]:
+    source_dir = _resolve_benchmark_image_dir(config, image_dir)
+    inventory = inspect_benchmark_dataset(scene, config, source_dir)
+    valid_rows = [row for row in inventory["rows"] if row["valid"]]
+    if not valid_rows:
+        raise RuntimeError(f"No valid images found for benchmark: {source_dir}")
+    use_all_limit = int(get_nested(config.raw, "benchmark.use_all_images_if_count_below", get_nested(config.raw, "benchmark.max_images", 180)))
+    subset_size = int(get_nested(config.raw, "benchmark.fallback_subset_size", get_nested(config.raw, "benchmark.max_images", 180)))
+    selected_source_indices = set(range(len(valid_rows))) if len(valid_rows) <= use_all_limit else set(_uniform_indices(len(valid_rows), subset_size))
     run_id = time.strftime("%Y%m%d_%H%M%S")
-    keyframe_dir = config.root / "data" / "keyframes" / scene / run_id
-    ensure_dir(keyframe_dir)
-    for idx, src in enumerate(selected):
-        dst = keyframe_dir / src.name
-        if not dst.exists():
-            shutil.copy2(src, dst)
-        image = cv2.imread(str(src))
-        exposure = calculate_exposure(image) if image is not None else {"mean_brightness": 0.0, "dark_ratio": 0.0, "bright_ratio": 0.0}
-        manifest.append(
+    fixed_input_dir = config.root / "data" / "keyframes" / scene / run_id
+    ensure_dir(fixed_input_dir)
+    full_manifest: list[dict[str, Any]] = []
+    benchmark_manifest: list[dict[str, Any]] = []
+    for source_index, row in enumerate(valid_rows):
+        selected = source_index in selected_source_indices
+        full_manifest.append(
             {
-                "index": idx,
-                "filename": dst.name,
-                "source_path": str(src),
-                "source_timestamp": src.stat().st_mtime,
-                "width": int(image.shape[1]) if image is not None else 0,
-                "height": int(image.shape[0]) if image is not None else 0,
-                "blur_score": round(calculate_blur_score(image), 3) if image is not None else 0.0,
-                "brightness": round(float(exposure["mean_brightness"]), 3),
-                "duplicate_score": round(thumbnail_similarity(image, previous), 6) if image is not None else 0.0,
-                "feature_count": _orb_feature_count(image),
-                "selected": True,
-                "reject_reason": "",
-                "sha256": _sha256(src),
+                "index": source_index,
+                "filename": row["filename"],
+                "absolute_path": row["absolute_path"],
+                "relative_path": str(Path(row["absolute_path"]).resolve().relative_to(config.root)) if _is_relative_to(Path(row["absolute_path"]).resolve(), config.root) else row["filename"],
+                "width": row["width"],
+                "height": row["height"],
+                "sha256": row["sha256"],
+                "source_index": source_index,
+                "selected": selected,
+                "selection_reason": "all_valid_images" if len(valid_rows) <= use_all_limit else ("uniform_subset" if selected else "not_selected_for_first_subset"),
             }
         )
-        previous = image
-    report_base = config.reports_dir / f"{scene}_keyframe_manifest"
-    write_json(report_base.with_suffix(".json"), manifest)
-    _write_keyframe_csv(config.reports_dir / f"{scene}_keyframe_metrics.csv", manifest)
-    _write_keyframe_md(config.reports_dir / f"{scene}_keyframe_metrics.md", manifest, source_dir, keyframe_dir)
-    return {"scene": scene, "run_id": run_id, "keyframe_dir": str(keyframe_dir), "image_count": len(manifest), "manifest": str(report_base.with_suffix(".json"))}
+        if selected:
+            src = Path(row["absolute_path"])
+            dst = fixed_input_dir / row["filename"]
+            if not dst.exists():
+                shutil.copy2(src, dst)
+            copied_sha = _sha256(dst)
+            if copied_sha != row["sha256"]:
+                raise RuntimeError(f"SHA256 mismatch while preparing benchmark input: {src}")
+            benchmark_manifest.append(
+                {
+                    "index": len(benchmark_manifest),
+                    "filename": row["filename"],
+                    "absolute_path": str(dst.resolve()),
+                    "relative_path": str(dst.resolve().relative_to(config.root)) if _is_relative_to(dst.resolve(), config.root) else row["filename"],
+                    "width": row["width"],
+                    "height": row["height"],
+                    "sha256": copied_sha,
+                    "source_index": source_index,
+                    "selected": True,
+                    "selection_reason": "all_valid_images" if len(valid_rows) <= use_all_limit else "uniform_subset",
+                }
+            )
+    paths = _write_manifest_reports(config, scene, full_manifest, benchmark_manifest)
+    return {
+        "scene": scene,
+        "run_id": run_id,
+        "source_dir": str(source_dir),
+        "keyframe_dir": str(fixed_input_dir),
+        "full_image_count": len(full_manifest),
+        "image_count": len(benchmark_manifest),
+        "full_manifest": paths["full_json"],
+        "manifest": paths["benchmark_json"],
+        "benchmark_manifest": paths["benchmark_json"],
+        "benchmark_manifest_csv": paths["benchmark_csv"],
+        "manifest_hash": _sha256(Path(paths["benchmark_json"])),
+        "selection_strategy": "all_valid_images" if len(valid_rows) <= use_all_limit else "uniform_subset",
+    }
 
 
 def check_global_backend(config: UpgradeConfig) -> dict[str, Any]:
@@ -163,33 +288,35 @@ def check_vggt_backend(config: UpgradeConfig, scene: str, image_dir: Path) -> di
     return {"status": "not_configured", "reason": env.get("message", "VGGT is not configured."), **env}
 
 
-def run_benchmark_stage(scene: str, stage: str, config: UpgradeConfig, input_path: Path | None = None) -> dict[str, Any]:
+def run_benchmark_stage(scene: str, stage: str, config: UpgradeConfig, input_path: Path | None = None, requested_mode: str | None = None) -> dict[str, Any]:
     """Run the real-scene benchmark orchestration stages."""
 
     if stage == "inventory-real-scenes":
         return inventory_real_scenes(config)
     if stage == "sparse":
-        return run_benchmark_sparse(scene, config, input_path)
+        pipelines = [requested_mode] if requested_mode in BENCHMARK_PIPELINES else list(BENCHMARK_PIPELINES)
+        return run_benchmark_sparse(scene, config, input_path, pipelines=pipelines)
     if stage in {"evaluate", "compare"}:
         return run_benchmark_evaluate(scene, config, input_path)
     if stage == "all":
-        sparse = run_benchmark_sparse(scene, config, input_path)
+        sparse = run_benchmark_sparse(scene, config, input_path, pipelines=list(BENCHMARK_PIPELINES))
         evaluated = run_benchmark_evaluate(scene, config, input_path)
         return {"stage": "all", "sparse": sparse, "evaluate": evaluated}
     raise ValueError(f"Unsupported benchmark stage: {stage}")
 
 
-def run_benchmark_sparse(scene: str, config: UpgradeConfig, input_path: Path | None = None) -> dict[str, Any]:
+def run_benchmark_sparse(scene: str, config: UpgradeConfig, input_path: Path | None = None, pipelines: list[str] | None = None) -> dict[str, Any]:
     """Prepare fixed real-scene input and optionally execute configured sparse routes."""
 
     inventory = inventory_real_scenes(config)
-    image_dir = input_path or Path(str(inventory.get("selected_image_directory") or ""))
+    image_dir = _resolve_benchmark_image_dir(config, input_path or Path(str(inventory.get("selected_image_directory") or "")))
     keyframes = prepare_benchmark_keyframes(scene, config, image_dir)
     fixed_input = Path(str(keyframes["keyframe_dir"]))
     run_id = str(keyframes["run_id"])
-    run_root = config.root / "reconstruction" / "benchmark" / scene / run_id
+    run_root = _benchmark_root(config, scene)
     ensure_dir(run_root)
     save_config_snapshot(config, run_root)
+    requested = [p for p in (pipelines or list(BENCHMARK_PIPELINES)) if p in BENCHMARK_PIPELINES]
     backends = {
         "global": check_global_backend(config),
         "vggt": check_vggt_backend(config, scene, fixed_input),
@@ -202,24 +329,24 @@ def run_benchmark_sparse(scene: str, config: UpgradeConfig, input_path: Path | N
             "input_keyframes": keyframes,
             "run_root": str(run_root),
             "route_status": {
-                "legacy": {"status": "prepared", "reason": "Set benchmark.execute_reconstruction=true to run COLMAP legacy reconstruction."},
-                "global": backends["global"],
-                "vggt": backends["vggt"],
+                "legacy": {"status": "prepared", "reason": "Set benchmark.execute_reconstruction=true to run COLMAP legacy reconstruction."} if "legacy" in requested else {"status": "not_requested"},
+                "global": backends["global"] if "global" in requested else {"status": "not_requested"},
+                "vggt": backends["vggt"] if "vggt" in requested else {"status": "not_requested"},
             },
         }
         write_json(config.reports_dir / f"{scene}_benchmark_sparse_status.json", status)
         return status
-    return _execute_benchmark_routes(scene, config, fixed_input, run_root, run_id, backends)
+    return _execute_benchmark_routes(scene, config, fixed_input, run_root, run_id, backends, keyframes, requested)
 
 
 def run_benchmark_evaluate(scene: str, config: UpgradeConfig, input_path: Path | None = None) -> dict[str, Any]:
     """Evaluate available benchmark outputs and write the A/B/C comparison report."""
 
     inventory = inventory_real_scenes(config)
-    image_dir = input_path or Path(str(inventory.get("selected_image_directory") or ""))
+    image_dir = _resolve_benchmark_image_dir(config, input_path or Path(str(inventory.get("selected_image_directory") or "")))
     if not image_dir.exists():
         raise RuntimeError("No real-scene image directory is available for benchmark evaluation.")
-    eval_root = config.root / "reconstruction" / "benchmark" / scene / "evaluation"
+    eval_root = _benchmark_root(config, scene) / "evaluation"
     ensure_dir(eval_root)
     metrics = {
         "legacy": _evaluate_available_pipeline(scene, "legacy", config, image_dir, eval_root),
@@ -231,21 +358,28 @@ def run_benchmark_evaluate(scene: str, config: UpgradeConfig, input_path: Path |
     return {"stage": "evaluate", "scene": scene, "metrics": metrics, "benchmark": result, "selected": selected}
 
 
-def _execute_benchmark_routes(scene: str, config: UpgradeConfig, fixed_input: Path, run_root: Path, run_id: str, backends: dict[str, Any]) -> dict[str, Any]:
-    from .colmap_global import run_colmap_mode
+def _execute_benchmark_routes(scene: str, config: UpgradeConfig, fixed_input: Path, run_root: Path, run_id: str, backends: dict[str, Any], keyframes: dict[str, Any], pipelines: list[str]) -> dict[str, Any]:
     from .vggt_pipeline import run_vggt_pipeline
 
     route_status: dict[str, Any] = {}
     for pipeline, mode in [("legacy", "legacy"), ("global", "global")]:
+        if pipeline not in pipelines:
+            route_status[pipeline] = {"status": "not_requested"}
+            continue
+        if pipeline == "global" and backends["global"].get("status") != "available":
+            route_status[pipeline] = backends["global"]
+            continue
         start = time.perf_counter()
         try:
-            status = run_colmap_mode(mode, fixed_input, scene, config)
+            status = _run_colmap_benchmark_route(scene, mode, fixed_input, run_root / pipeline / run_id, config, Path(str(keyframes["benchmark_manifest"])))
             status["benchmark_run_id"] = run_id
             status["total_time"] = round(time.perf_counter() - start, 3)
             route_status[pipeline] = status
         except Exception as exc:  # external tools need a durable status record
             route_status[pipeline] = {"status": "failed", "failure_stage": "reconstruction", "error": str(exc), "total_time": round(time.perf_counter() - start, 3)}
-    if backends["vggt"].get("status") == "available":
+    if "vggt" not in pipelines:
+        route_status["vggt"] = {"status": "not_requested"}
+    elif backends["vggt"].get("status") == "available":
         start = time.perf_counter()
         try:
             status = run_vggt_pipeline(scene, fixed_input, config)
@@ -256,9 +390,92 @@ def _execute_benchmark_routes(scene: str, config: UpgradeConfig, fixed_input: Pa
             route_status["vggt"] = {"status": "failed", "failure_stage": "vggt_reconstruction", "error": str(exc), "total_time": round(time.perf_counter() - start, 3)}
     else:
         route_status["vggt"] = backends["vggt"]
-    status = {"stage": "sparse", "scene": scene, "run_id": run_id, "input_keyframes": str(fixed_input), "run_root": str(run_root), "route_status": route_status}
+    status = {"stage": "sparse", "scene": scene, "run_id": run_id, "input_keyframes": keyframes, "run_root": str(run_root), "route_status": route_status}
     write_json(config.reports_dir / f"{scene}_benchmark_sparse_status.json", status)
     return status
+
+
+def _run_colmap_benchmark_route(scene: str, mode: str, image_dir: Path, route_dir: Path, config: UpgradeConfig, manifest_path: Path) -> dict[str, Any]:
+    from .colmap_global import _build_matcher_command, find_best_sparse_model
+
+    colmap = resolve_tool(config, "paths.colmap_path", "COLMAP_PATH", "colmap")
+    if not colmap:
+        return {"status": "not_configured", "failure_stage": "tool_resolution", "reason": "COLMAP executable not found."}
+    commands = get_colmap_commands(colmap)
+    if mode == "global" and "global_mapper" not in commands:
+        status = {"status": "backend_unavailable", "failure_stage": "mapper_selection", "reason": "global_mapper is not available; incremental mapper is not used as a Global substitute."}
+        write_json(route_dir / "metrics.json", _failed_metrics(scene, mode, "global_backend_unavailable"))
+        return status
+    ensure_dir(route_dir)
+    logs_dir = ensure_dir(route_dir / "logs")
+    sparse_dir = ensure_dir(route_dir / "sparse")
+    commands_dir = ensure_dir(route_dir / "commands")
+    shutil.copy2(manifest_path, route_dir / "input_manifest.json")
+    _verify_manifest_files(manifest_path)
+    db_path = route_dir / "database.db"
+    gpu = "1" if bool(get_nested(config.raw, "colmap.use_gpu", False)) else "0"
+    camera_model = str(get_nested(config.raw, "colmap.camera_model", "OPENCV"))
+    single_camera = "1" if bool(get_nested(config.raw, "colmap.single_camera", True)) else "0"
+    feature_cmd = [
+        colmap,
+        "feature_extractor",
+        "--database_path",
+        str(db_path),
+        "--image_path",
+        str(image_dir),
+        "--ImageReader.camera_model",
+        camera_model,
+        "--ImageReader.single_camera",
+        single_camera,
+        "--FeatureExtraction.use_gpu",
+        gpu,
+        "--SiftExtraction.max_num_features",
+        str(get_nested(config.raw, "colmap.max_num_features", 8192)),
+    ]
+    matcher_cmd = _build_matcher_command(colmap, db_path, config, commands, gpu)
+    mapper_name = "mapper" if mode == "legacy" else "global_mapper"
+    mapper_cmd = [colmap, mapper_name, "--database_path", str(db_path), "--image_path", str(image_dir), "--output_path", str(sparse_dir)]
+    command_plan = {"feature_extraction": feature_cmd, "matching": matcher_cmd, "mapping": mapper_cmd}
+    write_json(commands_dir / "commands.json", command_plan)
+    timings: dict[str, float] = {}
+    for step, cmd in command_plan.items():
+        started = time.perf_counter()
+        run_logged_command(cmd, logs_dir / f"{step}.log", check=True)
+        timings[f"{step}_time"] = round(time.perf_counter() - started, 3)
+    best_model = find_best_sparse_model(sparse_dir)
+    if not best_model:
+        metrics = _failed_metrics(scene, mode, "model_missing")
+        write_json(route_dir / "metrics.json", metrics)
+        return {"status": "failed", "failure_stage": "model_missing", "database_path": str(db_path), "sparse_path": str(sparse_dir)}
+    model_for_export = best_model
+    if "bundle_adjuster" in commands:
+        ba_dir = ensure_dir(route_dir / "sparse_ba")
+        ba_cmd = [colmap, "bundle_adjuster", "--input_path", str(best_model), "--output_path", str(ba_dir)]
+        started = time.perf_counter()
+        ba_result = run_logged_command(ba_cmd, logs_dir / "bundle_adjustment.log", check=False)
+        timings["bundle_adjustment_time"] = round(time.perf_counter() - started, 3)
+        if ba_result.ok:
+            model_for_export = ba_dir
+    model_txt = ensure_dir(route_dir / "model_txt")
+    converter_cmd = [colmap, "model_converter", "--input_path", str(model_for_export), "--output_path", str(model_txt), "--output_type", "TXT"]
+    run_logged_command(converter_cmd, logs_dir / "model_converter.log", check=True)
+    if "model_analyzer" in commands:
+        run_logged_command([colmap, "model_analyzer", "--path", str(model_for_export)], logs_dir / "model_analyzer.log", check=False)
+    metrics = evaluate_colmap_text_model(scene, mode, model_txt, image_dir, route_dir, timings)
+    _verify_manifest_files(manifest_path)
+    return {
+        "status": "ok",
+        "mode": mode,
+        "database_path": str(db_path),
+        "image_path": str(image_dir),
+        "sparse_path": str(sparse_dir),
+        "best_model_path": str(best_model),
+        "converted_model_path": str(model_txt),
+        "metrics_path": str(route_dir / "metrics.json"),
+        "input_manifest": str(route_dir / "input_manifest.json"),
+        **timings,
+        "metrics": metrics,
+    }
 
 
 def evaluate_colmap_text_model(scene: str, pipeline: str, model_dir: Path, image_dir: Path, output_dir: Path, timings: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -309,6 +526,10 @@ def _evaluate_available_pipeline(scene: str, pipeline: str, config: UpgradeConfi
     output_dir = eval_root / pipeline
     ensure_dir(output_dir)
     model_dir = _candidate_model_dir(config.root, scene, pipeline)
+    if model_dir and (model_dir.parent / "metrics.json").exists():
+        metrics = json.loads((model_dir.parent / "metrics.json").read_text(encoding="utf-8"))
+        write_json(output_dir / "metrics.json", metrics)
+        return metrics
     if model_dir and all((model_dir / name).exists() for name in COLMAP_TEXT_FILES):
         return evaluate_colmap_text_model(scene, pipeline, model_dir, image_dir, output_dir)
     if model_dir and all((model_dir / name).exists() for name in ("cameras.bin", "images.bin", "points3D.bin")):
@@ -331,24 +552,25 @@ def _evaluate_available_pipeline(scene: str, pipeline: str, config: UpgradeConfi
 def _candidate_model_dir(root: Path, scene: str, pipeline: str) -> Path | None:
     candidates: list[Path] = []
     if pipeline == "legacy":
-        candidates = [
-            root / "reconstruction" / "legacy" / scene / "model_txt",
-            root / "outputs" / "sparse",
-            root / "workspace" / "colmap" / "sparse" / "2",
-            root / "workspace" / "colmap" / "sparse" / "1",
-            root / "workspace" / "colmap" / "sparse" / "0",
-        ]
+        candidates = _benchmark_pipeline_model_candidates(root, scene, "legacy")
     elif pipeline == "global":
-        candidates = [root / "reconstruction" / "colmap_global" / scene / "model_txt"]
+        candidates = _benchmark_pipeline_model_candidates(root, scene, "global")
     elif pipeline == "vggt":
-        vggt_scene = root / "reconstruction" / "vggt" / scene
-        if vggt_scene.exists():
-            for run in sorted(vggt_scene.iterdir(), reverse=True):
-                candidates.extend([run / "colmap" / "refined", run / "colmap" / "initial"])
+        candidates = _benchmark_pipeline_model_candidates(root, scene, "vggt")
     for candidate in candidates:
         if candidate.exists():
             return candidate
     return None
+
+
+def _benchmark_pipeline_model_candidates(root: Path, scene: str, pipeline: str) -> list[Path]:
+    pipeline_root = root / "reconstruction" / "benchmark" / scene / pipeline
+    if not pipeline_root.exists():
+        return []
+    candidates: list[Path] = []
+    for run in sorted([p for p in pipeline_root.iterdir() if p.is_dir()], key=lambda p: _natural_key(p.name), reverse=True):
+        candidates.extend([run / "model_txt", run / "colmap_refined", run / "vggt_initial"])
+    return candidates
 
 
 def _convert_colmap_model(config: UpgradeConfig, input_dir: Path, output_dir: Path) -> dict[str, Any]:
@@ -428,17 +650,28 @@ def score_pipelines(scene: str, config: UpgradeConfig, metrics_by_pipeline: dict
             "confidence": _confidence(metrics),
             "reason": "Scored from available registration, reprojection, track, point, stability, and timing metrics.",
         }
-    selected_pipeline = max(valid, key=lambda k: scores[k]["score"]) if valid else ""
+    provisional_pipeline = max(valid, key=lambda k: scores[k]["score"]) if valid else ""
+    selection_status = "final" if len(valid) >= 2 else "provisional_single_valid_pipeline" if len(valid) == 1 else "no_valid_pipeline"
+    selected_pipeline = provisional_pipeline if selection_status == "final" else ""
     legacy = metrics_by_pipeline.get("legacy", {})
-    selected_metrics = metrics_by_pipeline.get(selected_pipeline, {})
+    selected_metrics = metrics_by_pipeline.get(selected_pipeline or provisional_pipeline, {})
+    provisional_model_path = selected_metrics.get("model_dir", "") if provisional_pipeline else ""
     result = {
         "scene": scene,
+        "input_directory": str(_configured_image_directory(config) or ""),
+        "input_manifest_path": str(config.reports_dir / f"{scene}_benchmark_manifest.json"),
+        "input_manifest_hash": _sha256(config.reports_dir / f"{scene}_benchmark_manifest.json") if (config.reports_dir / f"{scene}_benchmark_manifest.json").exists() else "",
+        "input_image_count": _manifest_count(config.reports_dir / f"{scene}_benchmark_manifest.json"),
         "pipelines": metrics_by_pipeline,
         "scores": scores,
+        "selection_status": selection_status,
         "selected_pipeline": selected_pipeline,
-        "selected_model_path": selected_metrics.get("model_dir", ""),
+        "provisional_pipeline": provisional_pipeline if selection_status == "provisional_single_valid_pipeline" else "",
+        "selected_model_path": selected_metrics.get("model_dir", "") if selection_status == "final" else "",
+        "provisional_model_path": provisional_model_path if selection_status == "provisional_single_valid_pipeline" else "",
         "selection_score": scores.get(selected_pipeline, {}).get("score", 0.0),
-        "selection_reason": scores.get(selected_pipeline, {}).get("reason", ""),
+        "provisional_score": scores.get(provisional_pipeline, {}).get("score", 0.0) if selection_status == "provisional_single_valid_pipeline" else 0.0,
+        "selection_reason": _selection_reason(selection_status, selected_pipeline, provisional_pipeline),
         "speed_improvement_vs_legacy": _relative_improvement(legacy.get("total_time"), selected_metrics.get("total_time"), lower_is_better=True),
         "registration_improvement_vs_legacy": _relative_improvement(legacy.get("registration_rate"), selected_metrics.get("registration_rate")),
         "reprojection_error_change_vs_legacy": _relative_improvement(legacy.get("mean_reprojection_error"), selected_metrics.get("mean_reprojection_error"), lower_is_better=True),
@@ -450,22 +683,24 @@ def score_pipelines(scene: str, config: UpgradeConfig, metrics_by_pipeline: dict
 
 
 def write_selected_model(scene: str, benchmark: dict[str, Any], config: UpgradeConfig) -> dict[str, Any]:
-    selected_path = Path(str(benchmark.get("selected_model_path") or ""))
+    selected_path = Path(str(benchmark.get("selected_model_path") or benchmark.get("provisional_model_path") or ""))
     out = config.root / "reconstruction" / "selected" / scene
     ensure_dir(out)
     manifest = {
         "scene": scene,
         "selected_pipeline": benchmark.get("selected_pipeline", ""),
+        "selection_status": benchmark.get("selection_status", ""),
+        "provisional_pipeline": benchmark.get("provisional_pipeline", ""),
         "source_run_id": selected_path.name if selected_path.exists() else "",
         "source_model_path": str(selected_path),
         "selected_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "metrics": (benchmark.get("pipelines", {}) or {}).get(benchmark.get("selected_pipeline", ""), {}),
         "score": benchmark.get("selection_score", 0.0),
         "relative_scale": True,
-        "ready_for_dense_reconstruction": bool(selected_path.exists()),
-        "ready_for_gaussian_training": bool(selected_path.exists()),
+        "ready_for_dense_reconstruction": bool(selected_path.exists()) and benchmark.get("selection_status") == "final",
+        "ready_for_gaussian_training": bool(selected_path.exists()) and benchmark.get("selection_status") == "final",
     }
-    if selected_path.exists():
+    if selected_path.exists() and benchmark.get("selection_status") == "final":
         model_txt = out / "selected_model_txt"
         ensure_dir(model_txt)
         for name in COLMAP_TEXT_FILES:
@@ -477,6 +712,119 @@ def write_selected_model(scene: str, benchmark: dict[str, Any], config: UpgradeC
             shutil.copy2(ply, out / "selected_sparse_points.ply")
     write_json(out / "selection_manifest.json", manifest)
     return manifest
+
+
+def _benchmark_scene_name(config: UpgradeConfig, fallback: str) -> str:
+    return str(get_nested(config.raw, "scene.name", get_nested(config.raw, "benchmark.scene_name", fallback)))
+
+
+def _configured_image_directory(config: UpgradeConfig) -> Path | None:
+    value = get_nested(config.raw, "scene.image_directory", get_nested(config.raw, "benchmark.explicit_image_directory"))
+    return config.path("scene.image_directory", value) if value else None
+
+
+def _resolve_benchmark_image_dir(config: UpgradeConfig, image_dir: Path | None = None) -> Path:
+    explicit = _configured_image_directory(config)
+    chosen = explicit or image_dir
+    if chosen is None:
+        inventory = inventory_real_scenes(config)
+        chosen = Path(str(inventory.get("selected_image_directory") or ""))
+    chosen = chosen if chosen.is_absolute() else (config.root / chosen)
+    if not chosen.exists():
+        raise RuntimeError(f"Benchmark image directory does not exist: {chosen}")
+    return chosen.resolve()
+
+
+def _benchmark_root(config: UpgradeConfig, scene: str) -> Path:
+    configured = get_nested(config.raw, "paths.benchmark_dir")
+    if configured:
+        return config.path("paths.benchmark_dir")
+    return config.root / "reconstruction" / "benchmark" / scene
+
+
+def _natural_key(value: str) -> list[Any]:
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", value)]
+
+
+def _natural_image_frames(path: Path) -> list[Path]:
+    return sorted((p for p in path.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS), key=lambda p: _natural_key(p.name))
+
+
+def _uniform_indices(count: int, max_count: int) -> list[int]:
+    if count <= max_count:
+        return list(range(count))
+    return sorted({round(i * (count - 1) / (max_count - 1)) for i in range(max_count)})
+
+
+def _is_relative_to(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _exif_orientation(path: Path) -> str:
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            return str((image.getexif() or {}).get(274, "unavailable"))
+    except Exception:
+        return "unavailable"
+
+
+def _write_dataset_inventory_reports(config: UpgradeConfig, scene: str, rows: list[dict[str, Any]]) -> dict[str, str]:
+    base = config.reports_dir / f"{scene}_dataset_inventory"
+    json_path = base.with_suffix(".json")
+    csv_path = base.with_suffix(".csv")
+    md_path = base.with_suffix(".md")
+    write_json(json_path, rows)
+    _write_csv(csv_path, rows)
+    valid_count = sum(1 for row in rows if row["valid"])
+    lines = [
+        f"# {scene} Dataset Inventory",
+        "",
+        f"- Total files: {len(rows)}",
+        f"- Valid images: {valid_count}",
+        f"- Invalid files: {len(rows) - valid_count}",
+        "",
+        "| filename | width | height | valid | reject_reason | blur_score | mean_brightness | duplicate_score |",
+        "| --- | ---: | ---: | --- | --- | ---: | ---: | ---: |",
+    ]
+    for row in rows:
+        lines.append(f"| {row['filename']} | {row['width']} | {row['height']} | {row['valid']} | {row['reject_reason']} | {row['blur_score']} | {row['mean_brightness']} | {row['duplicate_score']} |")
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"json": str(json_path), "csv": str(csv_path), "markdown": str(md_path)}
+
+
+def _write_manifest_reports(config: UpgradeConfig, scene: str, full_manifest: list[dict[str, Any]], benchmark_manifest: list[dict[str, Any]]) -> dict[str, str]:
+    full_json = config.reports_dir / f"{scene}_full_manifest.json"
+    benchmark_json = config.reports_dir / f"{scene}_benchmark_manifest.json"
+    benchmark_csv = config.reports_dir / f"{scene}_benchmark_manifest.csv"
+    write_json(full_json, full_manifest)
+    write_json(benchmark_json, benchmark_manifest)
+    _write_csv(benchmark_csv, benchmark_manifest)
+    return {"full_json": str(full_json), "benchmark_json": str(benchmark_json), "benchmark_csv": str(benchmark_csv)}
+
+
+def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
+    ensure_parent(path)
+    fieldnames = list(rows[0].keys()) if rows else ["index"]
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _verify_manifest_files(manifest_path: Path) -> None:
+    rows = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for row in rows:
+        path = Path(row["absolute_path"])
+        if not path.exists():
+            raise RuntimeError(f"Manifest image is missing: {path}")
+        if _sha256(path) != row["sha256"]:
+            raise RuntimeError(f"Manifest SHA256 mismatch: {path}")
 
 
 def _write_inventory_reports(config: UpgradeConfig, rows: list[SceneInventory]) -> dict[str, str]:
@@ -492,13 +840,15 @@ def _write_inventory_reports(config: UpgradeConfig, rows: list[SceneInventory]) 
 
 def _is_excluded_scene_dir(path: Path) -> bool:
     text = str(path).lower()
-    if any(token in text for token in ["smoke_global", "smoke_vggt_missing", "ignatius"]):
+    if any(token in text for token in ["smoke_global", "smoke_vggt_missing"]):
         return True
     name = path.name.lower()
     return name.startswith("pytest-") or name.startswith("test_")
 
 
 def _scene_name_for_dir(path: Path) -> str:
+    if "ignatius" in [part.lower() for part in path.parts]:
+        return "ignatius"
     if path.name in {"selected_frames", "colmap_frames", "frames"}:
         return "real_scene"
     return path.name.replace(" ", "_").lower()
@@ -508,7 +858,7 @@ def _matching_video(data_root: Path, scene_name: str) -> str:
     if not data_root.exists():
         return ""
     for video in data_root.rglob("*"):
-        if video.suffix.lower() in VIDEO_EXTENSIONS and "ignatius" not in video.name.lower():
+        if video.suffix.lower() in VIDEO_EXTENSIONS:
             if scene_name in video.stem.lower() or scene_name == "real_scene":
                 return str(video)
     return ""
@@ -763,6 +1113,14 @@ def _known_limitations(metrics_by_pipeline: dict[str, dict[str, Any]]) -> list[s
     return out
 
 
+def _selection_reason(selection_status: str, selected_pipeline: str, provisional_pipeline: str) -> str:
+    if selection_status == "final":
+        return f"Selected {selected_pipeline} after at least two benchmark pipelines completed on the shared manifest."
+    if selection_status == "provisional_single_valid_pipeline":
+        return f"Only {provisional_pipeline} completed on the shared manifest; result is provisional and not a formal winner."
+    return "No benchmark pipeline completed successfully on the shared manifest."
+
+
 def _write_benchmark_reports(config: UpgradeConfig, scene: str, result: dict[str, Any]) -> None:
     json_path = config.reports_dir / f"{scene}_benchmark.json"
     csv_path = config.reports_dir / f"{scene}_benchmark.csv"
@@ -794,4 +1152,71 @@ def _write_benchmark_reports(config: UpgradeConfig, scene: str, result: dict[str
         lines.append("| " + " | ".join([label] + [str(result["pipelines"].get(name, {}).get(key, "unavailable")) for name in names]) + " |")
     lines.append("| 综合评分 | " + " | ".join(str(result["scores"].get(name, {}).get("score", "unavailable")) for name in names) + " |")
     lines += ["", f"selected_pipeline: {result['selected_pipeline']}", f"selected_model_path: {result['selected_model_path']}", f"confidence_level: {result['confidence_level']}"]
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _manifest_count(path: Path) -> int | str:
+    if not path.exists():
+        return "unavailable"
+    try:
+        return len(json.loads(path.read_text(encoding="utf-8")))
+    except json.JSONDecodeError:
+        return "unavailable"
+
+
+def _nested_metric(data: dict[str, Any], dotted: str) -> Any:
+    cur: Any = data
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return "unavailable"
+        cur = cur[part]
+    return cur
+
+
+def _write_benchmark_reports(config: UpgradeConfig, scene: str, result: dict[str, Any]) -> None:
+    json_path = config.reports_dir / f"{scene}_benchmark.json"
+    csv_path = config.reports_dir / f"{scene}_benchmark.csv"
+    md_path = config.reports_dir / f"{scene}_benchmark.md"
+    write_json(json_path, result)
+    fields = [
+        ("Input images", "input_image_count"),
+        ("Registered images", "registered_image_count"),
+        ("Registration rate", "registration_rate"),
+        ("3D points", "points3D_count"),
+        ("Mean track length", "mean_track_length"),
+        ("Mean reprojection error", "mean_reprojection_error"),
+        ("Feature extraction time", "feature_extraction_time"),
+        ("Matching time", "matching_time"),
+        ("Mapping time", "mapping_time"),
+        ("BA time", "bundle_adjustment_time"),
+        ("VGGT inference time", "vggt_inference_time"),
+        ("Total time", "total_time"),
+        ("Outlier point ratio", "diagnostics.outlier_point_ratio"),
+        ("Abnormal cameras", "abnormal_camera_count"),
+    ]
+    names = ["legacy", "global", "vggt"]
+    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["Metric"] + names)
+        for label, key in fields:
+            writer.writerow([label] + [_nested_metric(result["pipelines"].get(name, {}), key) for name in names])
+        writer.writerow(["Score"] + [result["scores"].get(name, {}).get("score", "unavailable") for name in names])
+    lines = ["| Metric | Legacy | Global | VGGT Refined |", "| --- | --- | --- | --- |"]
+    for label, key in fields:
+        lines.append("| " + " | ".join([label] + [str(_nested_metric(result["pipelines"].get(name, {}), key)) for name in names]) + " |")
+    lines.append("| Overall score | " + " | ".join(str(result["scores"].get(name, {}).get("score", "unavailable")) for name in names) + " |")
+    lines += [
+        "",
+        f"input_directory: {result.get('input_directory', '')}",
+        f"input_manifest_path: {result.get('input_manifest_path', '')}",
+        f"input_manifest_hash: {result.get('input_manifest_hash', '')}",
+        f"input_image_count: {result.get('input_image_count', '')}",
+        f"selection_status: {result['selection_status']}",
+        f"selected_pipeline: {result['selected_pipeline']}",
+        f"provisional_pipeline: {result.get('provisional_pipeline', '')}",
+        f"selected_model_path: {result['selected_model_path']}",
+        f"provisional_model_path: {result.get('provisional_model_path', '')}",
+        f"confidence_level: {result['confidence_level']}",
+        f"known_limitations: {result['known_limitations']}",
+    ]
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")

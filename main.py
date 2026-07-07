@@ -53,14 +53,16 @@ def main() -> int:
 
         print(scan_cache(config, args.category, args.apply))
         return 0
-    if args.mode == "benchmark" or args.stage == "inventory-real-scenes":
+    explicit_benchmark = bool(config.raw.get("scene", {}).get("use_explicit_directory") or config.raw.get("benchmark", {}).get("disable_auto_scene_selection"))
+    if args.mode == "benchmark" or args.stage == "inventory-real-scenes" or (explicit_benchmark and args.mode in {"legacy", "global", "vggt"} and args.stage == "sparse"):
         from reconstruction.benchmark import run_benchmark_stage
 
         input_path = Path(args.input) if args.input else None
         benchmark_stage = args.stage
         if benchmark_stage == "compare":
             benchmark_stage = "evaluate"
-        print(run_benchmark_stage(args.scene, benchmark_stage, config, input_path))
+        requested_mode = args.mode if args.mode in {"legacy", "global", "vggt"} else None
+        print(run_benchmark_stage(args.scene, benchmark_stage, config, input_path, requested_mode=requested_mode))
         return 0
     if args.stage == "compare-gaussian":
         from reconstruction.gaussian_pipeline import write_gaussian_comparison

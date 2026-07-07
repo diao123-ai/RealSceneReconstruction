@@ -5,7 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from reconstruction.benchmark import inventory_real_scenes, run_benchmark_evaluate, score_pipelines
+from reconstruction.benchmark import build_benchmark_manifests, inventory_real_scenes, run_benchmark_evaluate, score_pipelines
 from reconstruction.global_config import UpgradeConfig
 
 
@@ -23,6 +23,8 @@ def _config(root: Path) -> UpgradeConfig:
         "scene_discovery": {"min_images": 3},
         "benchmark": {
             "max_images": 3,
+            "use_all_images_if_count_below": 3,
+            "fallback_subset_size": 2,
             "weights": {
                 "registration_rate": 0.3,
                 "reprojection_error": 0.2,
@@ -34,6 +36,14 @@ def _config(root: Path) -> UpgradeConfig:
         },
         "vggt": {"repo_path": "third_party/vggt", "checkpoint_path": "", "allow_model_download": False},
     }
+    return UpgradeConfig(root / "config.yaml", root, raw)
+
+
+def _explicit_config(root: Path) -> UpgradeConfig:
+    config = _config(root)
+    raw = dict(config.raw)
+    raw["scene"] = {"name": "ignatius", "image_directory": str(root / "data" / "ignatius" / "frames"), "use_explicit_directory": True, "auto_discovery": False}
+    raw["benchmark"] = {**raw["benchmark"], "explicit_image_directory": str(root / "data" / "ignatius" / "frames"), "disable_auto_scene_selection": True}
     return UpgradeConfig(root / "config.yaml", root, raw)
 
 
@@ -60,7 +70,7 @@ def _write_colmap_text_model(path: Path) -> None:
     )
 
 
-def test_inventory_real_scenes_selects_non_ignatius_images(tmp_path: Path) -> None:
+def test_inventory_real_scenes_keeps_ignatius_when_not_explicit(tmp_path: Path) -> None:
     for idx in range(4):
         _write_image(tmp_path / "data" / "selected_frames" / f"frame_{idx:03d}.jpg", 40 + idx)
         _write_image(tmp_path / "data" / "ignatius" / f"frame_{idx:03d}.jpg", 70 + idx)
@@ -68,22 +78,46 @@ def test_inventory_real_scenes_selects_non_ignatius_images(tmp_path: Path) -> No
     result = inventory_real_scenes(_config(tmp_path))
 
     assert result["status"] == "ok"
-    assert result["benchmark_scene"] == "real_scene"
-    assert "ignatius" not in result["selected_image_directory"].lower()
+    assert any(scene["scene_name"] == "ignatius" for scene in result["scenes"])
     assert (tmp_path / "outputs" / "reports" / "real_scene_inventory.json").exists()
+
+
+def test_explicit_ignatius_directory_overrides_auto_selection(tmp_path: Path) -> None:
+    for idx in range(4):
+        _write_image(tmp_path / "data" / "selected_frames" / f"frame_{idx:03d}.jpg", 40 + idx)
+        _write_image(tmp_path / "data" / "ignatius" / "frames" / f"frame_{idx:03d}.jpg", 70 + idx)
+
+    result = inventory_real_scenes(_explicit_config(tmp_path))
+
+    assert result["benchmark_scene"] == "ignatius"
+    assert result["selected_image_directory"].endswith("data\\ignatius\\frames") or result["selected_image_directory"].endswith("data/ignatius/frames")
+
+
+def test_build_benchmark_manifests_uses_uniform_subset_for_large_set(tmp_path: Path) -> None:
+    for idx in range(5):
+        _write_image(tmp_path / "data" / "ignatius" / "frames" / f"frame_{idx:03d}.jpg", 70 + idx)
+
+    result = build_benchmark_manifests("ignatius", _explicit_config(tmp_path))
+
+    assert result["full_image_count"] == 5
+    assert result["image_count"] == 2
+    assert (tmp_path / "outputs" / "reports" / "ignatius_full_manifest.json").exists()
+    assert (tmp_path / "outputs" / "reports" / "ignatius_benchmark_manifest.json").exists()
 
 
 def test_run_benchmark_evaluate_scores_existing_legacy_model(tmp_path: Path) -> None:
     for idx in range(3):
         _write_image(tmp_path / "data" / "selected_frames" / f"frame_{idx:03d}.jpg", 50 + idx)
-    _write_colmap_text_model(tmp_path / "outputs" / "sparse")
+    _write_colmap_text_model(tmp_path / "reconstruction" / "benchmark" / "real_scene" / "legacy" / "run1" / "model_txt")
 
     result = run_benchmark_evaluate("real_scene", _config(tmp_path))
 
     assert result["metrics"]["legacy"]["command_success"] is True
     assert result["metrics"]["global"]["command_success"] is False
     assert result["metrics"]["vggt"]["command_success"] is False
-    assert result["benchmark"]["selected_pipeline"] == "legacy"
+    assert result["benchmark"]["selection_status"] == "provisional_single_valid_pipeline"
+    assert result["benchmark"]["provisional_pipeline"] == "legacy"
+    assert result["benchmark"]["selected_pipeline"] == ""
     assert (tmp_path / "reconstruction" / "selected" / "real_scene" / "selection_manifest.json").exists()
 
 
