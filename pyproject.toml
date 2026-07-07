@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "RealSceneReconstruction"
+version = "0.1.0"
+description = "Windows phone-video photogrammetry automation pipeline using FFmpeg, OpenCV, COLMAP, OpenMVS, and Open3D."
+requires-python = ">=3.10"
+dependencies = [
+  "opencv-python>=4.8",
+  "open3d>=0.18",
+  "PyYAML>=6.0",
+  "numpy>=1.24",
+  "Jinja2>=3.1",
+  "psutil>=5.9",
+  "Pillow>=10.0",
+  "imagehash>=4.3",
+  "tqdm>=4.66",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

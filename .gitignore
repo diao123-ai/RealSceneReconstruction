@@ -1,0 +1,68 @@
+.venv/
+.venv_*/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Project data
+/data/**
+/input/**
+/temp/**
+
+# Reconstruction outputs
+/reconstruction/**
+
+# Generated outputs
+/outputs/**
+
+# Model and reconstruction files
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+*.ply
+*.obj
+*.stl
+*.glb
+*.spz
+database.db
+
+# Videos
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# Third party and builds
+/third_party/
+/external_tools/
+/node_modules/
+/build/
+/dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.old
+*~
+Thumbs.db
+desktop.ini
+
+/workspace/colmap/*
+/workspace/openmvs/*
+/workspace/temporary/*
+/workspace/**
+/workspace/ignatius/
+/config/
+/tools/
+*.bat

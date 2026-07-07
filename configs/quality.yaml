@@ -1,0 +1,30 @@
+extends: fast.yaml
+
+frame_extraction:
+  target_fps: 2.0
+  resize_max_width: 1920
+  image_format: jpg
+
+keyframe_selection:
+  blur_threshold: 100.0
+  duplicate_similarity_threshold: 0.975
+  min_median_displacement: 2.0
+  max_median_displacement: 180.0
+  min_time_gap: 0.5
+  max_time_gap: 5.0
+
+colmap:
+  feature_backend: sift
+  camera_model: OPENCV
+  single_camera: true
+  use_gpu: true
+  max_num_features: 8192
+
+matching:
+  strategy: sequential
+  sequential_overlap: 15
+  loop_detection: false
+
+mapping:
+  prefer_global_mapper: true
+  allow_incremental_fallback: true

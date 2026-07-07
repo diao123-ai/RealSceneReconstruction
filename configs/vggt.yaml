@@ -1,0 +1,48 @@
+extends: fast.yaml
+
+vggt:
+  enabled: true
+  backend: real
+  execution_mode: subprocess
+  python_path: ""
+  repo_path: third_party/vggt
+  checkpoint_path: ""
+  device: cuda
+  precision: auto
+  allow_model_download: false
+  allow_cpu_fallback: false
+  max_images_per_batch: 16
+  overlap_images: 4
+  resize_long_edge: 768
+  min_confidence: 0.5
+  mixed_precision: true
+  auto_reduce_batch_on_oom: true
+  max_aspect_ratio: 4.0
+
+colmap_refinement:
+  enabled: false
+  refine_focal_length: true
+  refine_principal_point: false
+  refine_extra_params: true
+  max_num_iterations: 100
+  triangulate_points: true
+
+scale_calibration:
+  enabled: false
+  method: known_distance
+  point_a: []
+  point_b: []
+  known_distance_m: 0.0
+
+auto_mode:
+  min_registration_rate: 0.85
+  max_mean_reprojection_error: 1.5
+  min_points3D: 10000
+  min_mean_track_length: 2.5
+  run_vggt_on_global_failure: true
+  run_vggt_on_low_quality: true
+  score_weights:
+    registration_rate: 50
+    points3D: 15
+    track_length: 20
+    reprojection_error: 15

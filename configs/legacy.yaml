@@ -1,0 +1,9 @@
+extends: quality.yaml
+
+mapping:
+  prefer_global_mapper: false
+  allow_incremental_fallback: true
+
+openmvs:
+  openmvs_bin_dir: auto
+  enabled: true

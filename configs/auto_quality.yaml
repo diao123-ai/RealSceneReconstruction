@@ -1,0 +1,14 @@
+extends: vggt_quality.yaml
+
+auto_mode:
+  min_registration_rate: 0.85
+  max_mean_reprojection_error: 1.5
+  min_points3D: 10000
+  min_mean_track_length: 2.5
+  run_vggt_on_global_failure: true
+  run_vggt_on_low_quality: true
+  score_weights:
+    registration_rate: 50
+    points3D: 15
+    track_length: 20
+    reprojection_error: 15

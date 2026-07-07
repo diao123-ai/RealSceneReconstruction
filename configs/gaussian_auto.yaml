@@ -1,0 +1,5 @@
+extends: gaussian_quality.yaml
+
+gaussian:
+  backend: 3dgs
+  allow_backend_fallback: false

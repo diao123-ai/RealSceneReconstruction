@@ -1,0 +1,41 @@
+extends: auto_quality.yaml
+
+gaussian:
+  execution_mode: subprocess
+  python_path: ""
+  repo_path: ""
+  backend: 3dgs
+  device: cuda
+  allow_cpu_fallback: false
+  allow_dependency_download: false
+  train_entry: train.py
+  render_entry: render.py
+  iterations: 1000
+  resolution_scale: 0.5
+  eval: true
+  white_background: false
+  save_iterations: [1000]
+
+gaussian_3dgs:
+  repo_path: third_party/gaussian-splatting
+  train_entry: train.py
+  render_entry: render.py
+
+gaussian_2dgs:
+  repo_path: third_party/2d-gaussian-splatting
+  train_entry: train.py
+  render_entry: render.py
+  depth_ratio: 1.0
+  normal_consistency_weight: 0.05
+  distortion_weight: 1000.0
+
+evaluation:
+  enabled: true
+  holdout_every: 8
+  max_validation_images: 30
+
+resource_control:
+  auto_reduce_on_oom: true
+  max_retries: 2
+  resolution_scales: [1.0, 0.75, 0.5]
+  allow_cpu_fallback: false

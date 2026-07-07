@@ -1,0 +1,30 @@
+extends: fast.yaml
+
+cleanup:
+  dry_run: true
+  minimum_file_age_days: 0
+  log_retention_days: 14
+  keep_latest_run_logs: true
+  remove_empty_directories: true
+  max_single_item_size_mb: 2048
+  protected_extensions:
+    - .ply
+    - .obj
+    - .stl
+    - .glb
+    - .spz
+    - .pt
+    - .pth
+    - .ckpt
+    - .safetensors
+    - .db
+    - .bin
+  protected_directory_names:
+    - data
+    - checkpoints
+    - models
+    - weights
+    - sparse
+    - dense
+    - exports
+    - reports

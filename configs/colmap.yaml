@@ -1,0 +1,8 @@
+extends: quality.yaml
+
+colmap:
+  feature_backend: sift
+  camera_model: OPENCV
+  single_camera: true
+  use_gpu: true
+  max_num_features: 8192

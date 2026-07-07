@@ -1,0 +1,15 @@
+extends: vggt.yaml
+
+vggt:
+  max_images_per_batch: 32
+  overlap_images: 8
+  resize_long_edge: 1024
+  min_confidence: 0.5
+
+colmap_refinement:
+  enabled: true
+  refine_focal_length: true
+  refine_principal_point: false
+  refine_extra_params: true
+  max_num_iterations: 100
+  triangulate_points: true

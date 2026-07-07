@@ -1,0 +1,52 @@
+paths:
+  raw_images_dir: data/raw_images
+  keyframes_dir: data/keyframes
+  debug_preview_dir: outputs/previews
+  reconstruction_dir: reconstruction
+  reports_dir: outputs/reports
+  logs_dir: outputs/logs
+  ffmpeg_path: external_tools/ffmpeg/bin/ffmpeg.exe
+  colmap_path: D:/colmap/colmap-x64-windows-cuda/COLMAP.bat
+
+frame_extraction:
+  target_fps: 1.0
+  resize_max_width: 1280
+  image_format: jpg
+
+keyframe_selection:
+  blur_threshold: 80.0
+  min_mean_brightness: 20.0
+  max_mean_brightness: 240.0
+  dark_pixel_threshold: 15
+  bright_pixel_threshold: 245
+  max_dark_ratio: 0.65
+  max_bright_ratio: 0.65
+  duplicate_similarity_threshold: 0.985
+  min_median_displacement: 3.0
+  max_median_displacement: 220.0
+  min_time_gap: 1.0
+  max_time_gap: 8.0
+
+colmap:
+  feature_backend: sift
+  camera_model: OPENCV
+  single_camera: true
+  use_gpu: true
+  max_num_features: 4096
+
+matching:
+  strategy: sequential
+  sequential_overlap: 10
+  loop_detection: false
+  vocab_tree_path: null
+
+mapping:
+  prefer_global_mapper: true
+  allow_incremental_fallback: true
+
+openmvs:
+  openmvs_bin_dir: auto
+  enabled: false
+
+logging:
+  level: INFO

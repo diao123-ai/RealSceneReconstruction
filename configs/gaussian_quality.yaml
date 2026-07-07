@@ -1,0 +1,6 @@
+extends: gaussian_fast.yaml
+
+gaussian:
+  iterations: 30000
+  resolution_scale: 1.0
+  save_iterations: [7000, 15000, 30000]
