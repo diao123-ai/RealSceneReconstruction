@@ -16,7 +16,7 @@ from .global_config import UpgradeConfig, get_nested
 from .utils import PROJECT_ROOT, ensure_parent, write_json
 
 
-PROTECTED_EXTENSIONS = {".ply", ".obj", ".stl", ".glb", ".spz", ".pt", ".pth", ".ckpt", ".safetensors", ".db", ".bin"}
+PROTECTED_EXTENSIONS = {".ply", ".obj", ".stl", ".glb", ".spz", ".mvs", ".mtl", ".pt", ".pth", ".ckpt", ".safetensors", ".db", ".bin"}
 PROTECTED_MODEL_NAMES = {"cameras.txt", "images.txt", "points3D.txt", "database.db"}
 PROTECTED_DIR_NAMES = {
     ".git",
@@ -30,6 +30,7 @@ PROTECTED_DIR_NAMES = {
     "vggt",
     "auto",
     "gaussian",
+    "openmvs",
     "checkpoints",
     "models",
     "weights",
@@ -45,7 +46,11 @@ PROTECTED_DIR_NAMES = {
 PROTECTED_RELATIVE_PATHS = {
     "data",
     "reconstruction/selected",
+    "reconstruction/openmvs",
     "reconstruction/benchmark/ignatius",
+    "outputs/mesh",
+    "outputs/gaussian",
+    "outputs/renders",
     "external_tools/colmap_4_1",
     "external_tools/vggt",
     "external_tools/vggt_models",

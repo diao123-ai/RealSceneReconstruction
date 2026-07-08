@@ -12,7 +12,7 @@ if str(SRC) not in sys.path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="RealSceneReconstruction legacy/global/VGGT/Gaussian entrypoint.")
-    parser.add_argument("--mode", choices=["legacy", "global", "vggt", "auto", "gaussian", "benchmark", "incremental_4_1", "global_4_1_sift"], default="global")
+    parser.add_argument("--mode", choices=["legacy", "global", "vggt", "auto", "gaussian", "openmvs", "benchmark", "incremental_4_1", "global_4_1_sift"], default="global")
     parser.add_argument(
         "--stage",
         choices=[
@@ -27,6 +27,12 @@ def main() -> int:
             "check-selected",
             "train-smoke",
             "train-medium",
+            "interface",
+            "dense",
+            "mesh",
+            "refine",
+            "texture",
+            "full",
             "render",
             "export",
             "final-report",
@@ -69,6 +75,11 @@ def main() -> int:
         print(run_benchmark_stage(args.scene, benchmark_stage, config, input_path, requested_mode=requested_mode))
         return 0
     if args.stage == "compare-gaussian":
+        if args.mode == "openmvs":
+            from reconstruction.openmvs_pipeline import run_openmvs_stage
+
+            print(run_openmvs_stage(args.scene, args.stage, args.camera_source, config))
+            return 0
         from reconstruction.gaussian_pipeline import write_gaussian_comparison
 
         print(write_gaussian_comparison(args.scene, config))
@@ -87,6 +98,10 @@ def main() -> int:
 
             backend = args.gaussian_backend or config.raw.get("gaussian", {}).get("backend", "3dgs")
             env["gaussian"] = check_gaussian_environment(config, backend)
+        if args.mode == "openmvs":
+            from reconstruction.openmvs_pipeline import check_openmvs_environment
+
+            env["openmvs"] = check_openmvs_environment(config)
         print(env)
         return 0
     if args.stage == "compare":
@@ -104,13 +119,18 @@ def main() -> int:
         if args.stage == "preview" and args.mode == "vggt":
             print({"status": "skipped", "reason": "Preview requires an existing VGGT run directory in this bootstrap."})
             return 0
-        if args.mode != "gaussian":
+        if args.mode not in {"gaussian", "openmvs"}:
             parser.error("--input is required for keyframes, sparse, and all stages")
     if args.mode == "gaussian":
         from reconstruction.gaussian_pipeline import run_gaussian_stage
 
         backend = args.gaussian_backend or str(config.raw.get("gaussian", {}).get("backend", "3dgs"))
         print(run_gaussian_stage(args.scene, backend, args.stage if args.stage != "all" else "prepare", args.camera_source, config, args.resume_checkpoint))
+        return 0
+    if args.mode == "openmvs":
+        from reconstruction.openmvs_pipeline import run_openmvs_stage
+
+        print(run_openmvs_stage(args.scene, args.stage if args.stage != "all" else "full", args.camera_source, config))
         return 0
     input_path = Path(args.input)
     if args.mode == "auto":

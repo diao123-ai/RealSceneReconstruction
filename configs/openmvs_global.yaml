@@ -1,0 +1,45 @@
+extends: quality.yaml
+
+paths:
+  image_directory: D:/RealSceneReconstruction/data/ignatius/frames
+  selected_model_path: reconstruction/selected/ignatius/selected_model_txt
+  selected_manifest_path: reconstruction/selected/ignatius/selection_manifest.json
+  openmvs_bin_dir: auto
+  output_root: reconstruction/openmvs/ignatius/global_4_1_sift
+  reports_dir: outputs/reports
+  logs_dir: outputs/logs
+
+openmvs:
+  openmvs_bin_dir: auto
+  interface_colmap: ""
+  densify_pointcloud: ""
+  reconstruct_mesh: ""
+  refine_mesh: ""
+  texture_mesh: ""
+  viewer: ""
+
+quality:
+  preset: quality
+  max_resolution: 1600
+  min_resolution: 640
+  number_views: 6
+  texture_resolution: 1
+  mesh_smooth: 2
+  refine_enabled: true
+  texture_enabled: true
+
+resource_control:
+  max_retries: 2
+  allow_resolution_fallback: true
+  monitor_memory: true
+  allow_cpu_fallback: false
+
+outputs:
+  keep_intermediate: true
+  export_obj: true
+  export_glb: false
+  generate_comparison_report: true
+
+comparison:
+  gaussian_ply: outputs/gaussian/ignatius/splatfacto_global/20260708_140917/splat.ply
+  gaussian_render_dir: outputs/renders/ignatius/splatfacto_global/20260708_141252/dataset_rgb

@@ -204,6 +204,41 @@ Current verified Splatfacto status:
 - render preview: ok via `ns-render dataset`.
 - Gaussian PLY export: ok via `ns-export gaussian-splat`.
 
+## Ignatius OpenMVS Mesh Route
+
+`configs\openmvs_global.yaml` routes the same selected `global_4_1_sift` sparse model back into OpenMVS. It does not rerun COLMAP, does not modify `data\ignatius\frames`, and writes each OpenMVS run under an isolated timestamped directory:
+
+```text
+reconstruction\openmvs\ignatius\global_4_1_sift\<run_id>
+```
+
+Supported commands:
+
+```powershell
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode openmvs --stage env --scene ignatius --config configs\openmvs_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode openmvs --stage interface --scene ignatius --camera-source selected --config configs\openmvs_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode openmvs --stage dense --scene ignatius --config configs\openmvs_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode openmvs --stage mesh --scene ignatius --config configs\openmvs_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode openmvs --stage refine --scene ignatius --config configs\openmvs_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode openmvs --stage texture --scene ignatius --config configs\openmvs_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode openmvs --stage full --scene ignatius --camera-source selected --config configs\openmvs_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode openmvs --stage compare-gaussian --scene ignatius --config configs\openmvs_global.yaml
+```
+
+The current machine does not have the required OpenMVS executables configured in the project, `external_tools`, `OPENMVS_BIN_DIR`, or `PATH`, so OpenMVS execution is reported as `openmvs_not_configured`. Configure official OpenMVS binaries containing `InterfaceCOLMAP.exe`, `DensifyPointCloud.exe`, `ReconstructMesh.exe`, `RefineMesh.exe`, and `TextureMesh.exe`, then set `openmvs.openmvs_bin_dir` in `configs\openmvs_global.yaml`.
+
+The OpenMVS route also generates:
+
+```text
+outputs\reports\openmvs_environment.json
+outputs\reports\ignatius_global_selected_for_openmvs_check.json
+outputs\reports\ignatius_global_openmvs_metrics.json
+outputs\reports\ignatius_openmvs_vs_gaussian_visual_comparison.json
+outputs\reports\ignatius_final_output_strategy.json
+```
+
+Current output strategy: keep both routes. Use OpenMVS textured mesh for crisp model output and 3D-print-oriented workflows once OpenMVS is configured; keep Splatfacto Gaussian for immersive free-viewpoint browsing. Gaussian clarity does not invalidate the selected Global SfM camera model.
+
 Benchmark outputs:
 
 ```text
