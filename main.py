@@ -24,8 +24,12 @@ def main() -> int:
             "env",
             "prepare",
             "train",
+            "check-selected",
+            "train-smoke",
+            "train-medium",
             "render",
             "export",
+            "final-report",
             "compare-gaussian",
             "cleanup-cache",
             "inventory-real-scenes",
@@ -38,8 +42,8 @@ def main() -> int:
     parser.add_argument("--config", default="configs/quality.yaml")
     parser.add_argument("--skip-extraction", action="store_true")
     parser.add_argument("--save-debug-preview", action="store_true")
-    parser.add_argument("--gaussian-backend", choices=["3dgs", "2dgs"], default=None)
-    parser.add_argument("--camera-source", choices=["auto", "global", "vggt"], default="auto")
+    parser.add_argument("--gaussian-backend", choices=["3dgs", "2dgs", "nerfstudio_splatfacto"], default=None)
+    parser.add_argument("--camera-source", choices=["auto", "global", "vggt", "selected"], default="auto")
     parser.add_argument("--resume-checkpoint", default=None)
     parser.add_argument("--category", choices=["all", "python", "logs", "temp", "build", "editor", "frontend", "download"], default="all")
     parser.add_argument("--apply", action="store_true")

@@ -171,6 +171,39 @@ Current Ignatius 262-image benchmark summary:
 
 The official VGGT repo and checkpoint are configured locally. The original Windows VGGT environment still fails on `import pycolmap`, but the isolated environment at `D:\RealSceneReconstruction.venv_vggt_pycolmap_clean` fixes the import matrix with `pycolmap==4.1.0`, `pyceres==2.6`, and `torch==2.3.1+cu121` under a clean PATH. The first 8-image Ignatius VGGT run did not finish within the 20 minute timeout, so 48-image VGGT, 48-image VGGT+BA, and 262-image VGGT remain gated off. The fixed 8-image and 48-image manifests are kept for reproducibility, and VGGT benchmark metrics are not fabricated.
 
+## Ignatius Splatfacto Pipeline
+
+`global_4_1_sift` is the official sparse mainline for Ignatius. The selected model is read from:
+
+```text
+reconstruction\selected\ignatius\selection_manifest.json
+reconstruction\selected\ignatius\selected_model_txt
+```
+
+Use `configs\splatfacto_global.yaml` to route that selected Global model into Nerfstudio Splatfacto without rerunning COLMAP or modifying the source images:
+
+```powershell
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode gaussian --stage check-selected --scene ignatius --config configs\splatfacto_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode gaussian --stage prepare --scene ignatius --camera-source selected --gaussian-backend nerfstudio_splatfacto --config configs\splatfacto_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode gaussian --stage train-smoke --scene ignatius --camera-source selected --gaussian-backend nerfstudio_splatfacto --config configs\splatfacto_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode gaussian --stage train-medium --scene ignatius --camera-source selected --gaussian-backend nerfstudio_splatfacto --config configs\splatfacto_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode gaussian --stage render --scene ignatius --gaussian-backend nerfstudio_splatfacto --config configs\splatfacto_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode gaussian --stage export --scene ignatius --gaussian-backend nerfstudio_splatfacto --config configs\splatfacto_global.yaml
+.\.venv_nerfstudio_win310\Scripts\python.exe main.py --mode gaussian --stage final-report --scene ignatius --config configs\splatfacto_global.yaml
+```
+
+The Splatfacto adapter writes reports under `outputs\reports`, prepares isolated run directories under `reconstruction\gaussian\ignatius\nerfstudio_splatfacto`, hardlinks the 262 Ignatius images into each Nerfstudio dataset run, and records `reran_colmap: false`. It sets `--load-3D-points False` so Nerfstudio does not prompt to mutate the COLMAP dataset, and `--viewer.quit-on-train-completion True` so smoke/medium training exits cleanly after saving checkpoints.
+
+Current verified Splatfacto status:
+
+- selected Global model check: ok.
+- Nerfstudio Splatfacto environment: available with CUDA and `gsplat`.
+- dataset preparation: ok, 262 images, 262 registered cameras.
+- smoke training: ok, 300 iterations.
+- medium training: ok, 3000 iterations.
+- render preview: ok via `ns-render dataset`.
+- Gaussian PLY export: ok via `ns-export gaussian-splat`.
+
 Benchmark outputs:
 
 ```text
